@@ -1,0 +1,22 @@
+[package]
+name = "kotoba-core"
+version = "0.1.0"
+edition = "2021"
+description = "Offline dictation engine (Moonshine via ONNX Runtime) with JNI bindings for the Kotoba IME"
+license = "MIT"
+publish = false
+
+[lib]
+name = "kotoba_core"
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+transcribe-rs = { path = "../vendor/transcribe-rs", default-features = false, features = ["onnx", "vad-silero", "ort-xnnpack"] }
+jni = "0.21"
+log = "0.4"
+
+[target.'cfg(target_os = "android")'.dependencies]
+android_logger = "0.14"
+
+[dev-dependencies]
+hound = "3.5"

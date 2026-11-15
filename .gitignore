@@ -1,0 +1,12 @@
+# build outputs
+/target/
+/android/.gradle/
+/android/build/
+/android/app/build/
+/android/local.properties
+# fetched / built native libs (scripts/fetch.sh, scripts/build.sh)
+/android/app/src/main/jniLibs/
+# models + runtimes (scripts/fetch.sh)
+/models/
+/third_party/
+.DS_Store

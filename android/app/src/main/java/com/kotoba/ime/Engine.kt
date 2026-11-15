@@ -1,0 +1,134 @@
+package com.kotoba.ime
+
+import android.content.Context
+import android.util.Log
+import java.io.File
+import java.util.concurrent.Executors
+
+/**
+ * Owns the native recogniser. Every native call runs on one worker thread, so
+ * calls are serialised and the model stays loaded between utterances.
+ */
+object Engine {
+    const val TAG = "kotoba"
+    // fp32 variants: ORT's armv7 int8 kernels are ~2-5x slower than fp32 here
+    const val STREAMING = "moonshine-tiny-streaming-en-f32"
+    const val BATCH = "moonshine-tiny-fp32"
+    val MODELS = listOf(STREAMING, BATCH)
+    /** Measured on the K87CA (4x A53 @1.3 GHz, armv7): see README. */
+    fun defaultThreads(model: String) = if (model == STREAMING) 1 else 2
+    const val DEFAULT_ACCEL = "cpu"
+
+    private val worker = Executors.newSingleThreadExecutor { r ->
+        Thread(r, "kotoba-asr").apply { priority = Thread.MAX_PRIORITY }
+    }
+
+    @Volatile var handle = 0L; private set
+    @Volatile var loadedModel: String? = null; private set
+    @Volatile var streaming = false; private set
+    @Volatile var loading = false; private set
+
+    fun run(task: () -> Unit) = worker.execute {
+        try { task() } catch (t: Throwable) { Log.e(TAG, "worker task failed", t) }
+    }
+
+    fun wantedModel(ctx: Context): String =
+        ctx.getSharedPreferences("kotoba", Context.MODE_PRIVATE)
+            .getString("model", STREAMING)?.takeIf { it in MODELS } ?: STREAMING
+
+    fun setWantedModel(ctx: Context, name: String) =
+        ctx.getSharedPreferences("kotoba", Context.MODE_PRIVATE).edit().putString("model", name).apply()
+
+    /** User override ("threads" pref) or the measured best for [model]. */
+    fun threads(ctx: Context, model: String): Int =
+        ctx.getSharedPreferences("kotoba", Context.MODE_PRIVATE).getInt("threads", 0)
+            .takeIf { it > 0 } ?: defaultThreads(model)
+
+    fun accel(ctx: Context): String =
+        ctx.getSharedPreferences("kotoba", Context.MODE_PRIVATE).getString("accel", DEFAULT_ACCEL) ?: DEFAULT_ACCEL
+
+    fun modelsDir(ctx: Context) = File(ctx.filesDir, "models")
+
+    /**
+     * Copy assets/models/... to filesDir/models/... once per app version.
+     * Returns the number of bytes copied (0 when already up to date).
+     */
+    fun ensureModels(ctx: Context, progress: ((String) -> Unit)? = null): Long {
+        val root = modelsDir(ctx)
+        val stamp = File(root, ".version")
+        val info = ctx.packageManager.getPackageInfo(ctx.packageName, 0)
+        val version = "${info.longVersionCode}-${info.lastUpdateTime}"
+        if (stamp.exists() && stamp.readText() == version) return 0
+        var copied = 0L
+        fun copy(path: String) {
+            val children = ctx.assets.list(path) ?: emptyArray()
+            if (children.isEmpty()) {
+                val out = File(ctx.filesDir, path)
+                out.parentFile?.mkdirs()
+                progress?.invoke(path.removePrefix("models/"))
+                ctx.assets.open(path).use { input ->
+                    out.outputStream().use { copied += input.copyTo(it, 1 shl 20) }
+                }
+            } else children.forEach { copy("$path/$it") }
+        }
+        copy("models")
+        // drop model dirs from older builds that are no longer shipped
+        val shipped = ctx.assets.list("models")?.toSet() ?: emptySet()
+        root.listFiles()?.filter { it.isDirectory && it.name !in shipped }?.forEach {
+            Log.i(TAG, "removing stale model ${it.name}")
+            it.deleteRecursively()
+        }
+        stamp.writeText(version)
+        Log.i(TAG, "copied ${copied / 1_000_000} MB of models")
+        return copied
+    }
+
+    /** Load (or switch to) the wanted model on the worker. [done] gets null or an error. */
+    @Volatile var loadedThreads = 0; private set
+    @Volatile var loadedAccel = ""; private set
+
+    fun load(
+        ctx: Context,
+        model: String? = null,
+        threads: Int = 0,
+        accel: String? = null,
+        done: ((String?) -> Unit)? = null,
+    ) {
+        val app = ctx.applicationContext
+        run {
+            val want = model ?: wantedModel(app)
+            val nThreads = if (threads > 0) threads else threads(app, want)
+            val acc = accel ?: accel(app)
+            if (handle != 0L && loadedModel == want && loadedThreads == nThreads && loadedAccel == acc) {
+                done?.invoke(null); return@run
+            }
+            loading = true
+            try {
+                ensureModels(app)
+                if (handle != 0L) { KotobaNative.free(handle); handle = 0L; loadedModel = null }
+                val ortLib = File(app.applicationInfo.nativeLibraryDir, "libonnxruntime.so").path
+                val t0 = System.nanoTime()
+                val h = KotobaNative.init(
+                    File(modelsDir(app), want).path,
+                    File(modelsDir(app), "silero_vad_v4.onnx").path,
+                    ortLib,
+                    nThreads,
+                    acc,
+                )
+                if (h == 0L) {
+                    done?.invoke(KotobaNative.lastError())
+                } else {
+                    handle = h
+                    loadedModel = want
+                    loadedThreads = nThreads
+                    loadedAccel = acc
+                    streaming = KotobaNative.isStreaming(h)
+                    Log.i(TAG, "loaded $want (streaming=$streaming, $acc x$nThreads) in ${(System.nanoTime() - t0) / 1_000_000} ms")
+                    done?.invoke(null)
+                }
+            } finally {
+                loading = false
+            }
+        }
+    }
+}
