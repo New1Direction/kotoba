@@ -11,6 +11,7 @@
 //! turns errors and panics into strings and never unwinds into the JVM.
 
 mod agc;
+mod c_api;
 mod jni_api;
 mod vad;
 
