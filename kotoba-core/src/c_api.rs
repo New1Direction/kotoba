@@ -114,3 +114,120 @@ pub extern "C" fn kotoba_free(handle: *mut Kotoba) {
         let _ = catch_unwind(AssertUnwindSafe(|| drop(unsafe { Box::from_raw(handle) })));
     }
 }
+
+// MARK: standalone speech detector
+
+/// A Silero VAD with its own AGC, separate from any `Kotoba` handle, for
+/// hosts that listen all the time and only transcribe what sounds like speech.
+pub struct KotobaVad {
+    vad: transcribe_rs::vad::SileroVad,
+    agc: crate::agc::Agc,
+}
+
+/// Samples per frame `kotoba_vad_probability` takes (30 ms at 16 kHz).
+#[no_mangle]
+pub extern "C" fn kotoba_vad_frame_samples() -> usize {
+    crate::vad::FRAME
+}
+
+/// Load the Silero VAD model on its own. Call `kotoba_set_ort_dylib` first.
+/// Returns null on failure (see `err_out`).
+#[no_mangle]
+pub extern "C" fn kotoba_vad_load(vad_model: *const c_char, err_out: *mut *mut c_char) -> *mut KotobaVad {
+    guarded(err_out, ptr::null_mut(), || {
+        let path = Path::new(str_arg(vad_model, "vad_model")?);
+        let vad = transcribe_rs::vad::SileroVad::new(path, crate::vad::THRESHOLD)
+            .map_err(|e| format!("load VAD {}: {e}", path.display()))?;
+        Ok(Box::into_raw(Box::new(KotobaVad { vad, agc: crate::agc::Agc::new() })))
+    })
+}
+
+/// Speech probability (0–1) of one frame of exactly `kotoba_vad_frame_samples()`
+/// 16 kHz mono f32 samples, after AGC. Frames must be fed in order: the model
+/// and the AGC carry state between calls. Returns a negative number on failure.
+#[no_mangle]
+pub extern "C" fn kotoba_vad_probability(
+    vad: *mut KotobaVad,
+    pcm: *const f32,
+    len: usize,
+    err_out: *mut *mut c_char,
+) -> f32 {
+    guarded(err_out, -1.0, || {
+        if vad.is_null() || pcm.is_null() {
+            return Err("vad or pcm is null".into());
+        }
+        if len != crate::vad::FRAME {
+            return Err(format!("expected {} samples, got {len}", crate::vad::FRAME));
+        }
+        // SAFETY: caller passes `len` readable samples and uses the handle from one thread at a time.
+        let mut frame = unsafe { std::slice::from_raw_parts(pcm, len) }.to_vec();
+        let v = unsafe { &mut *vad };
+        v.agc.process(&mut frame);
+        v.vad.speech_probability(&frame).map_err(|e| format!("vad: {e}"))
+    })
+}
+
+/// Forget the model and AGC state (after a gap in the audio).
+#[no_mangle]
+pub extern "C" fn kotoba_vad_reset(vad: *mut KotobaVad) {
+    if vad.is_null() {
+        return;
+    }
+    let _ = catch_unwind(AssertUnwindSafe(|| {
+        use transcribe_rs::vad::Vad;
+        // SAFETY: handle came from kotoba_vad_load; one thread at a time.
+        let v = unsafe { &mut *vad };
+        v.vad.reset();
+        v.agc = crate::agc::Agc::new();
+    }));
+}
+
+/// Free a handle returned by `kotoba_vad_load`.
+#[no_mangle]
+pub extern "C" fn kotoba_vad_free(vad: *mut KotobaVad) {
+    if !vad.is_null() {
+        // SAFETY: `vad` came from Box::into_raw in kotoba_vad_load.
+        let _ = catch_unwind(AssertUnwindSafe(|| drop(unsafe { Box::from_raw(vad) })));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Feeds silence then a speech fixture through the C entry points.
+    /// Needs `scripts/fetch.sh` (models + host libonnxruntime), like tests/host.rs.
+    #[test]
+    fn vad_c_api_hears_speech_not_silence() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+        let ort = std::fs::read_dir(root.join("third_party"))
+            .expect("third_party/ missing: run scripts/fetch.sh")
+            .filter_map(|e| e.ok())
+            .map(|e| e.path().join("lib/libonnxruntime.dylib"))
+            .find(|p| p.exists())
+            .expect("host libonnxruntime not found");
+        let c = |s: &Path| CString::new(s.to_str().unwrap()).unwrap();
+        let mut err: *mut c_char = ptr::null_mut();
+        assert!(kotoba_set_ort_dylib(c(&ort).as_ptr(), &mut err));
+        let vad = kotoba_vad_load(c(&root.join("models/silero_vad_v4.onnx")).as_ptr(), &mut err);
+        assert!(!vad.is_null());
+        let n = kotoba_vad_frame_samples();
+
+        let mut r = hound::WavReader::open(root.join("kotoba-core/tests/fixtures/fox.wav")).unwrap();
+        let speech: Vec<f32> = r.samples::<i16>().map(|s| s.unwrap() as f32 / 32768.0).collect();
+        let max_prob = |pcm: &[f32]| {
+            pcm.chunks_exact(n)
+                .map(|f| kotoba_vad_probability(vad, f.as_ptr(), f.len(), ptr::null_mut()))
+                .fold(0f32, f32::max)
+        };
+        let silence = vec![0f32; n * 40];
+        assert!(max_prob(&silence) < 0.2, "silence scored as speech");
+        kotoba_vad_reset(vad);
+        assert!(max_prob(&speech) > 0.8, "speech not detected");
+        // wrong frame size is an error, not a crash
+        assert!(kotoba_vad_probability(vad, speech.as_ptr(), n - 1, &mut err) < 0.0);
+        assert!(!err.is_null());
+        kotoba_string_free(err);
+        kotoba_vad_free(vad);
+    }
+}
