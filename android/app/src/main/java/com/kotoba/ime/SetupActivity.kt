@@ -80,6 +80,13 @@ class SetupActivity : Activity() {
         }
         col.addView(group)
 
+        col.addView(android.widget.CheckBox(this).apply {
+            text = "Fix grammar & casing offline (Harper)"
+            setTextColor(Color.WHITE)
+            isChecked = Engine.polishEnabled(this@SetupActivity)
+            setOnCheckedChangeListener { _, on -> Engine.setPolishEnabled(this@SetupActivity, on) }
+        })
+
         text("Try it here:", 18f)
         col.addView(EditText(this).apply {
             hint = "Tap here, then hold the mic"
@@ -136,15 +143,25 @@ class SetupActivity : Activity() {
             Engine.run {
                 val h = Engine.handle
                 if (h == 0L || Engine.loadedModel != model) return@run
+                // don't time recognition while Harper is still building
+                if (Engine.polishEnabled(this)) {
+                    val t = SystemClock.elapsedRealtime()
+                    while (!KotobaNative.polishReady(h) && SystemClock.elapsedRealtime() - t < 30_000) SystemClock.sleep(100)
+                    line("harper wait ${SystemClock.elapsedRealtime() - t}ms")
+                }
                 val lat = ArrayList<Long>()
                 for (w in wavs) {
                     val pcm = readWav(w)
                     val audioMs = pcm.size * 1000L / Dictation.RATE
                     if (w == wavs.first()) runOnce(h, pcm) // warm-up
                     val r = runOnce(h, pcm)
-                    lat += r.latencyMs
+                    val tp = SystemClock.elapsedRealtime()
+                    val polished = KotobaNative.polish(h, r.text, "")
+                    val polishMs = SystemClock.elapsedRealtime() - tp
+                    lat += r.latencyMs + polishMs
                     line("$model $acc t=$n ${w.name} audio=${audioMs}ms release_to_text=${r.latencyMs}ms " +
-                        "partials=${r.partials} text=\"${r.text}\"")
+                        "polish=${polishMs}ms partials=${r.partials} text=\"$polished\"" +
+                        if (polished != r.text) " (raw \"${r.text}\")" else "")
                 }
                 lat.sort()
                 line("$model $acc t=$n SUMMARY median=${lat[lat.size / 2]}ms max=${lat.last()}ms")

@@ -161,3 +161,18 @@ fn streaming_drops_trailing_silence() {
     check(&text, REPORT);
     assert!(t.speech_ms + 3_000 < t.audio_ms, "fed {}ms of {}ms", t.speech_ms, t.audio_ms);
 }
+
+/// Harper polish wired through the engine (after the background build).
+#[test]
+fn engine_polish() {
+    let mut k = load("moonshine-tiny");
+    assert_eq!(k.polish("i agree", ""), "i agree", "must pass through before prepare");
+    k.polish_prepare();
+    let t = std::time::Instant::now();
+    while !k.polish_ready() {
+        assert!(t.elapsed().as_secs() < 30, "harper never became ready");
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    assert_eq!(k.polish("i think this is an good idea.", ""), "I think this is a good idea.");
+    assert_eq!(k.polish("The meeting moved.", "Also, "), "the meeting moved.");
+}

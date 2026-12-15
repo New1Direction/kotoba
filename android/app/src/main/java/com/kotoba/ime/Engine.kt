@@ -47,6 +47,14 @@ object Engine {
     fun accel(ctx: Context): String =
         ctx.getSharedPreferences("kotoba", Context.MODE_PRIVATE).getString("accel", DEFAULT_ACCEL) ?: DEFAULT_ACCEL
 
+    fun polishEnabled(ctx: Context): Boolean =
+        ctx.getSharedPreferences("kotoba", Context.MODE_PRIVATE).getBoolean("polish", true)
+
+    fun setPolishEnabled(ctx: Context, on: Boolean) {
+        ctx.getSharedPreferences("kotoba", Context.MODE_PRIVATE).edit().putBoolean("polish", on).apply()
+        if (on) run { if (handle != 0L) KotobaNative.polishPrepare(handle) }
+    }
+
     fun modelsDir(ctx: Context) = File(ctx.filesDir, "models")
 
     /**
@@ -123,6 +131,7 @@ object Engine {
                     loadedThreads = nThreads
                     loadedAccel = acc
                     streaming = KotobaNative.isStreaming(h)
+                    if (polishEnabled(app)) KotobaNative.polishPrepare(h)
                     Log.i(TAG, "loaded $want (streaming=$streaming, $acc x$nThreads) in ${(System.nanoTime() - t0) / 1_000_000} ms")
                     done?.invoke(null)
                 }

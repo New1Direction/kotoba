@@ -7,6 +7,7 @@
 //!   error string starting with ERR_PREFIX (U+0001).
 //! * `streamPush(h, pcm16k, allowPartial): String?` -> new partial text, null if unchanged,
 //!   or an ERR_PREFIX string.
+//! * `polish(h, text, beforeCursor): String` -> Harper-polished text.
 //! * `free(h)`.
 //!
 //! No panic ever crosses the FFI boundary: every entry point runs inside
@@ -211,6 +212,45 @@ pub extern "system" fn Java_com_kotoba_ime_KotobaNative_streamEnd(
 ) -> jstring {
     let r = guard(|| with(h, |k| k.stream_end()));
     result_string(&mut env, r)
+}
+
+/// Harper polish of a final transcript; `before` = text before the cursor.
+#[no_mangle]
+pub extern "system" fn Java_com_kotoba_ime_KotobaNative_polish(
+    mut env: JNIEnv,
+    _c: JClass,
+    h: jlong,
+    text: JString,
+    before: JString,
+) -> jstring {
+    let r = guard(|| {
+        let text = get_string(&mut env, &text)?;
+        let before = get_string(&mut env, &before)?;
+        with(h, |k| Ok(k.polish(&text, &before)))
+    });
+    result_string(&mut env, r)
+}
+
+/// Start building Harper in the background (call when polish is enabled).
+#[no_mangle]
+pub extern "system" fn Java_com_kotoba_ime_KotobaNative_polishPrepare(
+    _env: JNIEnv,
+    _c: JClass,
+    h: jlong,
+) {
+    let _ = guard(|| with(h, |k| {
+        k.polish_prepare();
+        Ok(())
+    }));
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_kotoba_ime_KotobaNative_polishReady(
+    _env: JNIEnv,
+    _c: JClass,
+    h: jlong,
+) -> jni::sys::jboolean {
+    guard(|| with(h, |k| Ok(k.polish_ready()))).unwrap_or(false) as jni::sys::jboolean
 }
 
 /// "audioMs,speechMs,vadMs,inferMs" for the last finished utterance.

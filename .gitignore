@@ -10,3 +10,4 @@
 /models/
 /third_party/
 .DS_Store
+/android/.kotlin/

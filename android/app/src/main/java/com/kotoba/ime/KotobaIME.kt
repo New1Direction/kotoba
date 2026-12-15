@@ -74,13 +74,14 @@ class KotobaIME : InputMethodService() {
         status.setTextColor(Color.WHITE)
         status.text = "listening…"
         // decide spacing before any composing text exists
-        val before = currentInputConnection?.getTextBeforeCursor(1, 0)
-        val sep = if (before.isNullOrEmpty() || before.last().isWhitespace()) "" else " "
+        val before = currentInputConnection?.getTextBeforeCursor(200, 0)?.toString() ?: ""
+        val sep = if (before.isEmpty() || before.last().isWhitespace()) "" else " "
         // debug: `adb shell touch <ext files>/debug` makes each capture land in last.wav
         val ext = getExternalFilesDir(null)
         val dbg = ext?.takeIf { java.io.File(it, "debug").exists() }?.let { java.io.File(it, "last.wav") }
         val d = Dictation(
             debugWav = dbg,
+            polishContext = if (Engine.polishEnabled(this)) before else null,
             onPartial = { p ->
                 if (active != null) {
                     currentInputConnection?.setComposingText(sep + p, 1)
