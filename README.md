@@ -14,6 +14,7 @@ kotoba-core/        Rust cdylib (libkotoba_core.so) + host tests
   src/lib.rs        Kotoba engine: batch + incremental streaming
   src/vad.rs        Silero trim (batch) and online gate (streaming)
   src/agc.rs        causal gain control (quiet / far-field mics)
+  src/polish.rs     Harper grammar/casing pass on the final text
   src/jni_api.rs    JNI exports, catch_unwind on every entry point
 vendor/transcribe-rs  transcribe-rs 0.3.12 + local patches (see PATCHES.md)
 android/            Gradle project (AGP 8.7, minSdk 29, no AndroidX)
@@ -43,6 +44,8 @@ first session.
 | `init(modelDir, vadPath, ortLib, threads, accel): Long` | 0 on failure, see `lastError()` |
 | `transcribe(h, FloatArray): String` | one-shot, VAD-trimmed |
 | `streamBegin(h)` / `streamPush(h, pcm, allowPartial): String?` / `streamEnd(h): String` | incremental; partial text or null |
+| `polish(h, text, textBeforeCursor): String` | Harper pass on a final transcript |
+| `polishPrepare(h)` / `polishReady(h)` | build Harper in the background / check it |
 | `free(h)` | |
 
 Errors come back as strings prefixed with U+0001; panics never cross FFI.
@@ -78,8 +81,33 @@ What mattered on this CPU:
   for a partial when the worker is caught up.
 - XNNPACK EP: no measurable gain over the CPU EP for these graphs.
 
+## Grammar polish (Harper)
+
+Final transcripts go through [Harper](https://github.com/Automattic/harper)
+(`harper-core` 2.0.0; 3.x needs a newer rustc than 1.92), fully offline:
+
+- Auto-applies only fixes for dictation mistakes: a/an, lowercase "i",
+  repeated words, their/they're, "could of", comma spacing. Spelling, style
+  (e.g. Oxford comma) and rewording lints are never applied, so names and
+  your phrasing stay as spoken.
+- Context-aware casing: dictating after "Buy milk and " turns Moonshine's
+  "The …" into "the …", but keeps "I", "Friday", "John", "NASA".
+- Toggle on the setup screen ("Fix grammar & casing offline"), on by default.
+
+Cost on the tablet:
+
+| | |
+|---|---|
+| polish per sentence | 17–30 ms (≈125 ms the first time) |
+| build at startup | ~5–6 s on one background thread at nice 10; dictation works meanwhile, unpolished |
+| memory | **+~110 MB PSS** (288 MB vs 177 MB). Harper's curated dictionary is a process-wide static and is never freed; turning polish off before the keyboard starts skips it entirely |
+| `libkotoba_core.so` | 1.4 MB → 7.6 MB |
+
+No false fixes on the six benchmark sentences (all left unchanged).
+
 ## Debugging
 
-- `adb logcat -s kotoba` — `LATENCY …` per utterance, `final flush=… decode=…`.
+- `adb logcat -s kotoba` — `LATENCY … raw="…" text="…"` per utterance,
+  `final flush=… decode=…`, `polish N us, k fix(es) […]`.
 - `adb shell touch /sdcard/Android/data/com.kotoba.ime/files/debug` — each
   capture is saved to `last.wav` in that folder (delete the flag to stop).

@@ -26,6 +26,12 @@ object KotobaNative {
     external fun streamPush(handle: Long, pcm16k: FloatArray, allowPartial: Boolean): String?
     external fun streamEnd(handle: Long): String
 
+    /** Harper grammar/casing pass; [before] = text before the cursor. */
+    external fun polish(handle: Long, text: String, before: String): String
+    /** Start building Harper in the background (only when polish is on). */
+    external fun polishPrepare(handle: Long)
+    external fun polishReady(handle: Long): Boolean
+
     /** "audioMs,speechMs,vadMs,inferMs" of the last finished utterance. */
     external fun lastTiming(): String
     external fun free(handle: Long)

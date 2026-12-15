@@ -21,6 +21,8 @@ import java.util.concurrent.atomic.AtomicBoolean
 class Dictation(
     /** If non-null, the raw capture is written here as a WAV (debugging). */
     private val debugWav: java.io.File?,
+    /** Text before the cursor, for Harper's sentence-start casing; null = no polish. */
+    private val polishContext: String?,
     private val onPartial: (String) -> Unit,
     private val onFinal: (text: String, stats: String) -> Unit,
     private val onError: (String) -> Unit,
@@ -127,13 +129,18 @@ class Dictation(
             }
             KotobaNative.transcribe(handle, pcm)
         }
-        val latency = SystemClock.elapsedRealtime() - releasedAt
         if (KotobaNative.isError(text)) { post { onError(text.substring(1)) }; return }
+        val tp = SystemClock.elapsedRealtime()
+        val polished = if (polishContext != null && text.isNotEmpty()) {
+            KotobaNative.polish(handle, text, polishContext).let { if (KotobaNative.isError(it)) text else it }
+        } else text
+        val polishMs = SystemClock.elapsedRealtime() - tp
+        val latency = SystemClock.elapsedRealtime() - releasedAt
         val t = KotobaNative.lastTiming().split(',')
         val stats = "${Engine.loadedModel} audio=${captured * 1000 / RATE}ms " +
-            "infer_after_release=${t.getOrNull(3)}ms release_to_text=${latency}ms"
-        Log.i(Engine.TAG, "LATENCY $stats text=\"$text\"")
-        post { onFinal(text, stats) }
+            "infer_after_release=${t.getOrNull(3)}ms polish=${polishMs}ms release_to_text=${latency}ms"
+        Log.i(Engine.TAG, "LATENCY $stats raw=\"$text\" text=\"$polished\"")
+        post { onFinal(polished, stats) }
     }
 
     private fun post(f: () -> Unit) { main.post(f) }

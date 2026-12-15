@@ -13,9 +13,11 @@
 mod agc;
 mod c_api;
 mod jni_api;
+pub mod polish;
 mod vad;
 
 use std::path::Path;
+use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 use transcribe_rs::onnx::moonshine::{
@@ -66,6 +68,10 @@ pub struct Kotoba {
     vad: transcribe_rs::vad::SileroVad,
     stream: Option<Stream>,
     pub model_name: String,
+    /// Filled by a background thread (Harper's linter takes seconds to
+    /// build on the tablet); until then polish() passes text through.
+    polisher: Arc<Mutex<Option<polish::Polisher>>>,
+    polisher_started: bool,
 }
 
 /// Timing for the last finished utterance (milliseconds).
@@ -145,7 +151,44 @@ impl Kotoba {
             vad,
             stream: None,
             model_name: dir_name(model_dir),
+            polisher: Arc::new(Mutex::new(None)),
+            polisher_started: false,
         })
+    }
+
+    /// Harper pass over a final transcript. `before_cursor` is the text
+    /// already in the field (decides sentence-start casing). Returns the
+    /// input unchanged if the polisher is still being built.
+    pub fn polish(&self, text: &str, before_cursor: &str) -> String {
+        let mut guard = self.polisher.lock().unwrap_or_else(|p| p.into_inner());
+        let Some(p) = guard.as_mut() else {
+            log::info!("kotoba: polish skipped (still loading)");
+            return text.to_string();
+        };
+        let t = Instant::now();
+        let (out, fixes) = p.polish(text, polish::ends_mid_sentence(before_cursor));
+        log::info!(
+            "kotoba: polish {} us, {} fix(es) {:?}",
+            t.elapsed().as_micros(),
+            fixes.len(),
+            fixes.iter().map(|f| format!("{}:{:?}->{:?}", f.kind, f.from, f.to)).collect::<Vec<_>>()
+        );
+        out
+    }
+
+    /// Start building the Harper polisher in the background (idempotent).
+    /// Only called when polish is enabled: it costs memory and ~6 s of one
+    /// low-priority core on the tablet.
+    pub fn polish_prepare(&mut self) {
+        if !self.polisher_started {
+            self.polisher_started = true;
+            spawn_polisher(self.polisher.clone());
+        }
+    }
+
+    /// True once the Harper linter is built.
+    pub fn polish_ready(&self) -> bool {
+        self.polisher.lock().map(|g| g.is_some()).unwrap_or(false)
     }
 
     pub fn is_streaming(&self) -> bool {
@@ -295,3 +338,30 @@ fn clean(s: &str) -> String {
     s.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
+
+/// Build the Harper polisher on its own low-priority thread.
+fn spawn_polisher(out: Arc<Mutex<Option<polish::Polisher>>>) {
+    let _ = std::thread::Builder::new()
+        .name("kotoba-harper".into())
+        .spawn(move || {
+            lower_thread_priority();
+            let t = Instant::now();
+            match std::panic::catch_unwind(polish::Polisher::new) {
+                Ok(p) => {
+                    *out.lock().unwrap_or_else(|e| e.into_inner()) = Some(p);
+                    log::info!("kotoba: harper ready in {} ms", t.elapsed().as_millis());
+                }
+                Err(_) => log::error!("kotoba: harper init panicked; polish disabled"),
+            }
+        });
+}
+
+/// Nice the calling thread so background setup never competes with
+/// recognition on the tablet's 4 slow cores.
+fn lower_thread_priority() {
+    #[cfg(any(target_os = "android", target_os = "linux"))]
+    unsafe {
+        let tid = libc::gettid();
+        libc::setpriority(libc::PRIO_PROCESS, tid as libc::id_t, 10);
+    }
+}
