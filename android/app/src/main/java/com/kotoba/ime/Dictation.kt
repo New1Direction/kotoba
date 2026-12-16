@@ -8,17 +8,19 @@ import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
 import android.util.Log
-import java.util.concurrent.ConcurrentLinkedQueue
+import java.util.concurrent.ArrayBlockingQueue
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * One hold-to-talk utterance. Capture runs on its own thread; recognition runs
- * on [Engine]'s worker, so a slow decode never drops audio.
+ * on [Engine]'s worker. A two-second queue absorbs short stalls. Sustained
+ * overload rejects the utterance rather than committing an incomplete tail.
  *
  * Streaming models get audio pushed every 100 ms and emit partials; batch
  * models get the whole buffer on release.
  */
-class Dictation(
+internal class Dictation(
+    private val session: DictationGate.Session,
     /** If non-null, the raw capture is written here as a WAV (debugging). */
     private val debugWav: java.io.File?,
     /** Text before the cursor, for Harper's sentence-start casing; null = no polish. */
@@ -30,20 +32,25 @@ class Dictation(
     private val main = Handler(Looper.getMainLooper())
     @Volatile private var stop = false
     @Volatile private var releasedAt = 0L
-    private val streaming = Engine.streaming
-    private val handle = Engine.handle
+    private val streaming = session.streaming
+    private val handle = session.handle
+    private fun current() = Engine.utterances.accepts(session)
+    private val failed = AtomicBoolean(false)
     private val batch = ArrayList<FloatArray>()
     private val debugAudio = ArrayList<FloatArray>()
-    private val queue = ConcurrentLinkedQueue<FloatArray>()
+    private val queue = ArrayBlockingQueue<FloatArray>(20)
     private val drainScheduled = AtomicBoolean(false)
 
     @SuppressLint("MissingPermission") // checked by the IME before start()
     fun start() {
         if (streaming) Engine.run {
+            if (!current()) return@run
             val r = KotobaNative.streamBegin(handle)
-            if (KotobaNative.isError(r)) post { onError(r.substring(1)) }
+            if (KotobaNative.isError(r)) fail(r.substring(1))
         }
-        Thread({ capture() }, "kotoba-mic").apply { priority = Thread.MAX_PRIORITY }.start()
+        Thread({
+            try { capture() } catch (_: RuntimeException) { fail("microphone unavailable") }
+        }, "kotoba-mic").apply { priority = Thread.MAX_PRIORITY }.start()
     }
 
     /** Finger lifted. */
@@ -52,8 +59,21 @@ class Dictation(
         stop = true
     }
 
+    fun cancel() {
+        stop = true
+        Engine.utterances.end(session)
+    }
+
+    private fun fail(message: String) {
+        if (failed.compareAndSet(false, true)) {
+            stop = true
+            post { onError(message) }
+        }
+    }
+
     @SuppressLint("MissingPermission")
     private fun capture() {
+        if (!current() || failed.get()) return
         val min = AudioRecord.getMinBufferSize(RATE, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_FLOAT)
         val rec = AudioRecord(
             MediaRecorder.AudioSource.VOICE_RECOGNITION, RATE,
@@ -62,18 +82,18 @@ class Dictation(
         )
         if (rec.state != AudioRecord.STATE_INITIALIZED) {
             rec.release()
-            post { onError("microphone unavailable") }
+            fail("microphone unavailable")
             return
         }
         var total = 0
         try {
             rec.startRecording()
-            while (!stop) {
+            while (!stop && current()) {
                 val buf = FloatArray(CHUNK)
                 var n = 0
                 while (n < CHUNK && !stop) {
                     val r = rec.read(buf, n, CHUNK - n, AudioRecord.READ_BLOCKING)
-                    if (r < 0) { post { onError("mic read error $r") }; return }
+                    if (r <= 0) { fail("mic read error $r"); return }
                     n += r
                 }
                 if (n == 0) break
@@ -81,14 +101,15 @@ class Dictation(
                 total += n
                 if (debugWav != null) synchronized(debugAudio) { debugAudio.add(chunk) }
                 if (streaming) {
-                    queue.add(chunk)
+                    if (!queue.offer(chunk)) { fail("recognition fell behind, please repeat"); return }
                     if (drainScheduled.compareAndSet(false, true)) Engine.run { drain() }
                 } else synchronized(batch) { batch.add(chunk) }
             }
         } finally {
-            rec.stop()
-            rec.release()
+            try { rec.stop() } finally { rec.release() }
         }
+        if (failed.get()) return
+        if (!current()) { fail("dictation was interrupted"); return }
         val captured = total
         debugWav?.let { f -> runCatching { writeWav(f, synchronized(debugAudio) { debugAudio.toList() }) } }
         Engine.run { drain(); finish(captured) }
@@ -101,6 +122,8 @@ class Dictation(
      */
     private fun drain() {
         drainScheduled.set(false)
+        if (failed.get()) return
+        if (!current()) { fail("dictation was interrupted"); return }
         val parts = ArrayList<FloatArray>()
         while (true) { parts.add(queue.poll() ?: break) }
         if (parts.isEmpty()) return
@@ -111,13 +134,15 @@ class Dictation(
         val p = KotobaNative.streamPush(handle, pcm, queue.isEmpty() && !stop)
         when {
             p == null -> {}
-            KotobaNative.isError(p) -> post { onError(p.substring(1)) }
-            else -> post { onPartial(p) }
+            KotobaNative.isError(p) -> fail(p.substring(1))
+            else -> post { if (current() && !stop) onPartial(p) }
         }
     }
 
     /** Runs on the worker after the last pushed chunk. */
     private fun finish(captured: Int) {
+        if (failed.get()) return
+        if (!current()) { fail("dictation was interrupted"); return }
         val text = if (streaming) {
             KotobaNative.streamEnd(handle)
         } else {
@@ -129,7 +154,7 @@ class Dictation(
             }
             KotobaNative.transcribe(handle, pcm)
         }
-        if (KotobaNative.isError(text)) { post { onError(text.substring(1)) }; return }
+        if (KotobaNative.isError(text)) { fail(text.substring(1)); return }
         val tp = SystemClock.elapsedRealtime()
         val polished = if (polishContext != null && text.isNotEmpty()) {
             KotobaNative.polish(handle, text, polishContext).let { if (KotobaNative.isError(it)) text else it }
@@ -139,8 +164,11 @@ class Dictation(
         val t = KotobaNative.lastTiming().split(',')
         val stats = "${Engine.loadedModel} audio=${captured * 1000 / RATE}ms " +
             "infer_after_release=${t.getOrNull(3)}ms polish=${polishMs}ms release_to_text=${latency}ms"
-        Log.i(Engine.TAG, "LATENCY $stats raw=\"$text\" text=\"$polished\"")
-        post { onFinal(polished, stats) }
+        Log.i(Engine.TAG, "LATENCY $stats")
+        post {
+            if (current() && !failed.get()) onFinal(polished, stats)
+            else onError("dictation was interrupted")
+        }
     }
 
     private fun post(f: () -> Unit) { main.post(f) }

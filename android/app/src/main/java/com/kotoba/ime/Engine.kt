@@ -27,6 +27,7 @@ object Engine {
     @Volatile var loadedModel: String? = null; private set
     @Volatile var streaming = false; private set
     @Volatile var loading = false; private set
+    internal val utterances = DictationGate()
 
     fun run(task: () -> Unit) = worker.execute {
         try { task() } catch (t: Throwable) { Log.e(TAG, "worker task failed", t) }
@@ -113,6 +114,7 @@ object Engine {
             loading = true
             try {
                 ensureModels(app)
+                utterances.setModel(0L, false)
                 if (handle != 0L) { KotobaNative.free(handle); handle = 0L; loadedModel = null }
                 val ortLib = File(app.applicationInfo.nativeLibraryDir, "libonnxruntime.so").path
                 val t0 = System.nanoTime()
@@ -131,6 +133,7 @@ object Engine {
                     loadedThreads = nThreads
                     loadedAccel = acc
                     streaming = KotobaNative.isStreaming(h)
+                    utterances.setModel(h, streaming)
                     if (polishEnabled(app)) KotobaNative.polishPrepare(h)
                     Log.i(TAG, "loaded $want (streaming=$streaming, $acc x$nThreads) in ${(System.nanoTime() - t0) / 1_000_000} ms")
                     done?.invoke(null)
