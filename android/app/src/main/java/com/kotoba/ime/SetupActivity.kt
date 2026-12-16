@@ -137,12 +137,14 @@ class SetupActivity : Activity() {
         val models = intent.getStringExtra("models")?.split(',') ?: Engine.MODELS
         val accels = (intent.getStringExtra("accels") ?: "cpu").split(',')
         fun line(s: String) { Log.i(Engine.TAG, "BENCH $s"); runOnUiThread { log.append(s + "\n") } }
+        if (wavs.isEmpty()) { line("No WAV fixtures to benchmark"); return }
         line("${wavs.size} wavs, models=$models accels=$accels threads=$threadList")
         for (model in models) for (acc in accels) for (n in threadList) {
             Engine.load(this, model, n, acc) { err -> if (err != null) line("$model load error: $err") }
             Engine.run {
                 val h = Engine.handle
                 if (h == 0L || Engine.loadedModel != model) return@run
+                Engine.utterances.setModel(h, Engine.streaming)
                 // don't time recognition while Harper is still building
                 if (Engine.polishEnabled(this)) {
                     val t = SystemClock.elapsedRealtime()
@@ -159,9 +161,13 @@ class SetupActivity : Activity() {
                     val polished = KotobaNative.polish(h, r.text, "")
                     val polishMs = SystemClock.elapsedRealtime() - tp
                     lat += r.latencyMs + polishMs
-                    line("$model $acc t=$n ${w.name} audio=${audioMs}ms release_to_text=${r.latencyMs}ms " +
-                        "polish=${polishMs}ms partials=${r.partials} text=\"$polished\"" +
-                        if (polished != r.text) " (raw \"${r.text}\")" else "")
+                    line("$model $acc t=$n sample=${lat.size} audio=${audioMs}ms " +
+                        "release_to_text=${r.latencyMs}ms polish=${polishMs}ms partials=${r.partials}")
+                    // Show the opt-in local fixture result without logging its text.
+                    runOnUiThread {
+                        log.append("${w.name} text=\"$polished\"" +
+                            (if (polished != r.text) " (raw \"${r.text}\")" else "") + "\n")
+                    }
                 }
                 lat.sort()
                 line("$model $acc t=$n SUMMARY median=${lat[lat.size / 2]}ms max=${lat.last()}ms")
