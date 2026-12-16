@@ -13,3 +13,7 @@
 4. `src/accel.rs` + `src/onnx/session.rs`: `set_xnnpack_threads` (XNNPACK
    pool size was hard-wired to all cores). `stream_flush` split out of
    `stream_decode` so callers can time flush vs decode.
+5. `src/onnx/session.rs` + `src/onnx/moonshine/streaming.rs` keep the requested
+   intra-op threads but use sequential graph execution for streaming on macOS.
+   The previous inter-op pools ran concurrently across five separate sessions.
+   Other platforms retain the original execution mode.

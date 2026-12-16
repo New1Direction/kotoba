@@ -207,6 +207,13 @@ pub fn create_session_with_threads(path: &Path, num_threads: usize) -> Result<Se
     build_session(path, Some(num_threads), true)
 }
 
+/// Moonshine uses five independent sessions in series. On macOS the default
+/// inter-op pool per session oversubscribes small streaming requests. Keep
+/// user-selected intra-op parallelism and the original Android configuration.
+pub(super) fn create_streaming_session(path: &Path, threads: usize) -> Result<Session, ort::Error> {
+    build_session(path, Some(threads), !cfg!(target_os = "macos"))
+}
+
 /// Resolve a model file path for the requested quantization level.
 ///
 /// Looks for `{name}.{suffix}.onnx` based on the quantization variant,

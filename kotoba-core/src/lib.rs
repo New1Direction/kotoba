@@ -61,6 +61,15 @@ struct Stream {
     fed: usize,
     fed_at_last_partial: usize,
     last_partial: String,
+    /// JNI keeps its original cadence and chunk handling. The desktop C ABI
+    /// opts in to a session token and a configurable partial-decode schedule.
+    desktop: Option<DesktopStream>,
+}
+
+struct DesktopStream {
+    id: u64,
+    interval_samples: usize,
+    next_partial: usize,
 }
 
 pub struct Kotoba {
@@ -167,12 +176,8 @@ impl Kotoba {
         };
         let t = Instant::now();
         let (out, fixes) = p.polish(text, polish::ends_mid_sentence(before_cursor));
-        log::info!(
-            "kotoba: polish {} us, {} fix(es) {:?}",
-            t.elapsed().as_micros(),
-            fixes.len(),
-            fixes.iter().map(|f| format!("{}:{:?}->{:?}", f.kind, f.from, f.to)).collect::<Vec<_>>()
-        );
+        // A correction can contain private dictated text. Log timing and counts only.
+        log::info!("kotoba: polish {} us, {} fix(es)", t.elapsed().as_micros(), fixes.len());
         out
     }
 
@@ -246,6 +251,7 @@ impl Kotoba {
             fed: 0,
             fed_at_last_partial: 0,
             last_partial: String::new(),
+            desktop: None,
         });
         Ok(())
     }
@@ -266,8 +272,12 @@ impl Kotoba {
             return Ok(None);
         }
         st.fed += voiced.len();
-        let partial_due =
-            allow_partial && secs(st.fed - st.fed_at_last_partial) >= PARTIAL_EVERY_SECS;
+        // Desktop deadlines stay anchored to the original audio clock. Rounding
+        // up to the next 30 ms VAD frame must not accumulate over a long stream.
+        let partial_due = allow_partial && match &st.desktop {
+            Some(d) => st.fed >= d.next_partial,
+            None => secs(st.fed - st.fed_at_last_partial) >= PARTIAL_EVERY_SECS,
+        };
         // a due partial forces an encode so it sees the newest audio
         let min_frames = if partial_due { 1 } else { ENCODE_MIN_FRAMES };
         m.stream_push(&mut st.state, &voiced, min_frames)
@@ -276,6 +286,9 @@ impl Kotoba {
             return Ok(None);
         }
         st.fed_at_last_partial = st.fed;
+        if let Some(d) = &mut st.desktop {
+            d.next_partial = (st.fed / d.interval_samples + 1) * d.interval_samples;
+        }
         let text = clean(
             &m.stream_decode(&mut st.state, false, secs(st.fed))
                 .map_err(|e| format!("stream decode: {e}"))?,
@@ -297,6 +310,16 @@ impl Kotoba {
         if st.fed == 0 || !st.gate.heard_speech() {
             set_timing(Timing::default());
             return Ok(String::new());
+        }
+        if st.desktop.is_some() {
+            // Preserve a partial Silero frame at key-up (at most 29.94 ms).
+            // Moonshine will pad its own 80 ms frontend block on flush.
+            let tail = st.gate.voiced_tail();
+            if !tail.is_empty() {
+                m.stream_push(&mut st.state, tail, i32::MAX)
+                    .map_err(|e| format!("stream tail: {e}"))?;
+                st.fed += tail.len();
+            }
         }
         m.stream_flush(&mut st.state)
             .map_err(|e| format!("stream flush: {e}"))?;

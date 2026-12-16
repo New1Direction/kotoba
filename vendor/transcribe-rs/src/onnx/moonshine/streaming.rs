@@ -318,7 +318,7 @@ impl StreamingModel {
             for path in &candidates {
                 if path.exists() {
                     log::info!("Loading streaming model component: {}", path.display());
-                    return Ok(session::create_session_with_threads(path, num_threads)?);
+                    return Ok(session::create_streaming_session(path, num_threads)?);
                 }
             }
 
