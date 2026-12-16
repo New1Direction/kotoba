@@ -16,6 +16,8 @@ kotoba-core/        Rust cdylib (libkotoba_core.so) + host tests
   src/agc.rs        causal gain control (quiet / far-field mics)
   src/polish.rs     Harper grammar/casing pass on the final text
   src/jni_api.rs    JNI exports, catch_unwind on every entry point
+  src/c_api.rs      Desktop C ABI for one-shot recognition, streams and VAD
+  include/kotoba.h  C and C++ header with stream ownership rules
 vendor/transcribe-rs  transcribe-rs 0.3.12 + local patches (see PATCHES.md)
 android/            Gradle project (AGP 8.7, minSdk 29, no AndroidX)
 scripts/fetch.sh    models + ONNX Runtime (AAR -> jniLibs, macOS dylib for tests)
@@ -49,6 +51,51 @@ first session.
 | `free(h)` | |
 
 Errors come back as strings prefixed with U+0001; panics never cross FFI.
+
+Android keeps its original model, thread count, 100 ms microphone chunks
+and 600 ms partial target. A 20-chunk queue bounds the streaming backlog.
+An overrun discards the utterance and asks the user to repeat it. Finger
+cancellation, editor changes and model replacement invalidate older callbacks.
+Android password input variations disable dictation.
+
+The standalone host check for editor and model replacement needs a local
+Kotlin compiler and JVM.
+
+```bash
+src=android/app/src
+out=$(mktemp -d)
+kotlinc "$src/main/java/com/kotoba/ime/DictationGate.kt" \
+  "$src/test/java/com/kotoba/ime/DictationGateTest.kt" -d "$out"
+kotlin -classpath "$out" com.kotoba.ime.DictationGateTestKt
+```
+
+## macOS streaming
+
+Build with `cargo build --locked --release -p kotoba-core`. The library is
+`target/release/libkotoba_core.dylib`. Run
+`cargo test --locked --release -p kotoba-core` with the model files, local
+runtime and WAV fixtures in place. See [kotoba.h](kotoba-core/include/kotoba.h)
+for the complete ABI. Calls on a single handle must be serialized.
+
+1. Call `kotoba_set_ort_dylib` before loading the first model. Pass the
+   streaming model directory, Silero path and thread count to `kotoba_load`.
+2. Resolve all five stream functions together. For older libraries or a
+   model without streaming support, use `kotoba_transcribe` after capture.
+3. Call `kotoba_stream_begin` with a partial interval in the range
+   80–2,000 ms and keep its nonzero token. A fresh token is required for
+   each utterance. A stale token cannot end or cancel another utterance.
+4. Push 16 kHz mono Float32 PCM with `kotoba_stream_push`. The desktop
+   limits are two seconds per push and 60 seconds per utterance.
+   Under load, disable partial decoding while still feeding all PCM.
+   Partials are revisable and can arrive less often than the target interval.
+5. Finish once with `kotoba_stream_end` or discard with `kotoba_stream_cancel`.
+   A failed push on the current token also aborts its stream. Free every
+   returned string, including errors and empty finals, with `kotoba_string_free`.
+   Release the model with `kotoba_free` after its last call.
+
+The macOS Moonshine streaming loader uses sequential graph execution in
+each of its five ONNX sessions. It preserves the requested intra-op thread
+count. This change is local to macOS.
 
 ## Results on the tablet (2026-11-15)
 
@@ -107,7 +154,12 @@ No false fixes on the six benchmark sentences (all left unchanged).
 
 ## Debugging
 
-- `adb logcat -s kotoba` — `LATENCY … raw="…" text="…"` per utterance,
-  `final flush=… decode=…`, `polish N us, k fix(es) […]`.
-- `adb shell touch /sdcard/Android/data/com.kotoba.ime/files/debug` — each
-  capture is saved to `last.wav` in that folder (delete the flag to stop).
+- `adb logcat -s kotoba` reports model and timing information including
+  `audio`, `infer_after_release`, `polish` and `release_to_text`. The IME
+  no longer logs raw or polished transcripts.
+- Debug WAV capture is off by default. Only use it with explicit consent
+  and disposable, non-sensitive speech. A developer can create a `debug`
+  flag in `/sdcard/Android/data/com.kotoba.ime/files/` to enable it.
+  The keyboard displays a recording indicator and writes raw audio to
+  `last.wav` in that folder. Remove the flag before the next utterance
+  to disable saving. Delete `last.wav` separately to remove the local audio.

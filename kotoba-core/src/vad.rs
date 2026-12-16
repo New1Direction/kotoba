@@ -76,6 +76,16 @@ impl VadGate {
         self.total
     }
 
+    /// A final sub-frame is still part of an open utterance unless the gate
+    /// has already stopped forwarding trailing silence.
+    pub(crate) fn voiced_tail(&self) -> &[f32] {
+        if self.open && self.silence_run < POST_ROLL {
+            &self.pending
+        } else {
+            &[]
+        }
+    }
+
     /// Returns the samples that should be fed to the recogniser now.
     pub fn push(&mut self, vad: &mut SileroVad, pcm: &[f32]) -> Result<Vec<f32>, String> {
         self.total += pcm.len();
