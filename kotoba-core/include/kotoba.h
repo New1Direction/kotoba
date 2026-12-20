@@ -43,6 +43,35 @@ bool kotoba_stream_push(Kotoba *, uint64_t id, const float *pcm, size_t count,
 char *kotoba_stream_end(Kotoba *, uint64_t id, char **error);
 bool kotoba_stream_cancel(Kotoba *, uint64_t id, char **error);
 
+/* Optional text pass over a final transcript. Rules only, no second model.
+ * Resolve these four together; without them, type the transcript as is.
+ *
+ * set_dictionary takes the whole word list, one entry per line:
+ *   black well => Blackwell     replacement (whole words, any casing)
+ *   Kotoba                      term: always spelled and cased like this
+ *   # comment
+ * It returns the number of entries kept (at most 2000), or -1. NULL or ""
+ * clears the list.
+ *
+ * refine returns an owned string, which may be empty and may start or end
+ * with '\n', or NULL on error. before_cursor is the text already in the
+ * field (NULL if unknown); it decides sentence-start casing. *undo_previous
+ * is set when the user said "scratch that" with nothing before it: remove
+ * the previous dictation, then type the result. POLISH has no effect until
+ * polish_prepare was called and polish_ready returns true. */
+#define KOTOBA_REFINE_POLISH   0x01u /* Harper grammar and casing */
+#define KOTOBA_REFINE_COMMANDS 0x02u /* "scratch that" */
+#define KOTOBA_REFINE_FILLERS  0x04u /* drop "um", "uh" */
+#define KOTOBA_REFINE_NEWLINES 0x08u /* "new line", "new paragraph"; needs COMMANDS */
+#define KOTOBA_REFINE_MODE_MINIMAL (0u << 8) /* leave the text as dictated */
+#define KOTOBA_REFINE_MODE_SEARCH  (1u << 8) /* search box: no final period */
+#define KOTOBA_REFINE_MODE_CASUAL  (2u << 8) /* chat: no final period */
+int32_t kotoba_set_dictionary(Kotoba *, const char *text, char **error);
+void kotoba_polish_prepare(Kotoba *);
+bool kotoba_polish_ready(Kotoba *);
+char *kotoba_refine(Kotoba *, const char *text, const char *before_cursor, uint32_t flags,
+                    bool *undo_previous, char **error);
+
 size_t kotoba_vad_frame_samples(void);
 KotobaVad *kotoba_vad_load(const char *vad_path, char **error);
 float kotoba_vad_probability(KotobaVad *, const float *pcm, size_t count, char **error);

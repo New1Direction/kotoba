@@ -56,6 +56,36 @@ object Engine {
         if (on) run { if (handle != 0L) KotobaNative.polishPrepare(handle) }
     }
 
+    private fun prefs(ctx: Context) = ctx.getSharedPreferences("kotoba", Context.MODE_PRIVATE)
+
+    /** Drop "um" / "uh". */
+    fun fillersEnabled(ctx: Context) = prefs(ctx).getBoolean("fillers", true)
+    fun setFillersEnabled(ctx: Context, on: Boolean) = prefs(ctx).edit().putBoolean("fillers", on).apply()
+
+    /** "scratch that", "new line", "new paragraph". */
+    fun commandsEnabled(ctx: Context) = prefs(ctx).getBoolean("commands", true)
+    fun setCommandsEnabled(ctx: Context, on: Boolean) = prefs(ctx).edit().putBoolean("commands", on).apply()
+
+    /** No final period in search boxes and chat apps. */
+    fun fieldAware(ctx: Context) = prefs(ctx).getBoolean("field_aware", true)
+    fun setFieldAware(ctx: Context, on: Boolean) = prefs(ctx).edit().putBoolean("field_aware", on).apply()
+
+    /** The personal word list. Private app storage: it can hold names. */
+    private fun dictionaryFile(ctx: Context) = File(ctx.filesDir, "dictionary.txt")
+
+    fun dictionaryText(ctx: Context): String =
+        runCatching { dictionaryFile(ctx).takeIf { it.exists() }?.readText() }.getOrNull() ?: ""
+
+    /** Save the word list and hand it to the loaded model. [done] gets the entry count, or -1. */
+    fun setDictionary(ctx: Context, text: String, done: ((Int) -> Unit)? = null) {
+        val app = ctx.applicationContext
+        run {
+            val saved = runCatching { dictionaryFile(app).writeText(text) }.isSuccess
+            val n = if (handle != 0L) KotobaNative.setDictionary(handle, text) else 0
+            done?.invoke(if (saved) n else -1)
+        }
+    }
+
     fun modelsDir(ctx: Context) = File(ctx.filesDir, "models")
 
     /**
@@ -135,6 +165,8 @@ object Engine {
                     streaming = KotobaNative.isStreaming(h)
                     utterances.setModel(h, streaming)
                     if (polishEnabled(app)) KotobaNative.polishPrepare(h)
+                    // the word list lives in the native handle: every new handle needs it
+                    dictionaryText(app).takeIf { it.isNotBlank() }?.let { KotobaNative.setDictionary(h, it) }
                     Log.i(TAG, "loaded $want (streaming=$streaming, $acc x$nThreads) in ${(System.nanoTime() - t0) / 1_000_000} ms")
                     done?.invoke(null)
                 }

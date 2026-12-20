@@ -8,6 +8,10 @@
 //! * `streamPush(h, pcm16k, allowPartial): String?` -> new partial text, null if unchanged,
 //!   or an ERR_PREFIX string.
 //! * `polish(h, text, beforeCursor): String` -> Harper-polished text.
+//! * `setDictionary(h, text): Int` -> entries kept, or -1.
+//! * `refine(h, text, beforeCursor, flags): String` -> the whole text pass
+//!   (see `refine`). A leading UNDO_PREFIX (U+0002) means: remove the
+//!   previous dictation first, then type the rest.
 //! * `free(h)`.
 //!
 //! No panic ever crosses the FFI boundary: every entry point runs inside
@@ -24,6 +28,8 @@ use jni::JNIEnv;
 use crate::Kotoba;
 
 const ERR_PREFIX: char = '\u{1}';
+/// First char of a `refine` result that asks the IME to undo the last commit.
+const UNDO_PREFIX: char = '\u{2}';
 
 static LAST_ERROR: Mutex<String> = Mutex::new(String::new());
 
@@ -231,6 +237,53 @@ pub extern "system" fn Java_com_kotoba_ime_KotobaNative_polish(
     result_string(&mut env, r)
 }
 
+/// Replace the personal dictionary. Returns the entries kept, -1 on error.
+#[no_mangle]
+pub extern "system" fn Java_com_kotoba_ime_KotobaNative_setDictionary(
+    mut env: JNIEnv,
+    _c: JClass,
+    h: jlong,
+    text: JString,
+) -> jni::sys::jint {
+    let r = guard(|| {
+        let text = get_string(&mut env, &text)?;
+        with(h, |k| Ok(k.set_dictionary(&text)))
+    });
+    match r {
+        Ok(n) => n as jni::sys::jint,
+        Err(e) => {
+            set_last_error(e);
+            -1
+        }
+    }
+}
+
+/// Full text pass over a final transcript; `before` = text before the cursor.
+#[no_mangle]
+pub extern "system" fn Java_com_kotoba_ime_KotobaNative_refine(
+    mut env: JNIEnv,
+    _c: JClass,
+    h: jlong,
+    text: JString,
+    before: JString,
+    flags: jni::sys::jint,
+) -> jstring {
+    let r = guard(|| {
+        let text = get_string(&mut env, &text)?;
+        let before = get_string(&mut env, &before)?;
+        with(h, |k| Ok(encode_refined(k.refine(&text, &before, flags as u32))))
+    });
+    result_string(&mut env, r)
+}
+
+fn encode_refined(r: crate::refine::Refined) -> String {
+    if r.undo_previous {
+        format!("{UNDO_PREFIX}{}", r.text)
+    } else {
+        r.text
+    }
+}
+
 /// Start building Harper in the background (call when polish is enabled).
 #[no_mangle]
 pub extern "system" fn Java_com_kotoba_ime_KotobaNative_polishPrepare(
@@ -291,6 +344,17 @@ mod tests {
         assert_eq!(r.unwrap_err(), "panic: boom");
         let r: Result<u8, String> = guard(|| Err("bad".into()));
         assert_eq!(r.unwrap_err(), "bad");
+    }
+
+    #[test]
+    fn undo_is_a_prefix_not_a_transcript() {
+        use crate::refine::Refined;
+        let plain = Refined { text: "hello".into(), undo_previous: false };
+        assert_eq!(encode_refined(plain), "hello");
+        let undo = Refined { text: "hello".into(), undo_previous: true };
+        assert_eq!(encode_refined(undo), "\u{2}hello");
+        let only = Refined { text: String::new(), undo_previous: true };
+        assert_eq!(encode_refined(only), "\u{2}");
     }
 
     #[test]
