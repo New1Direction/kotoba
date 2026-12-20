@@ -18,6 +18,9 @@ harper-core = { version = "=2.0.0", default-features = false, features = ["concu
 
 [target.'cfg(target_os = "android")'.dependencies]
 android_logger = "0.14"
+
+# lower_thread_priority() is compiled for both
+[target.'cfg(any(target_os = "android", target_os = "linux"))'.dependencies]
 libc = "0.2"
 
 [dev-dependencies]

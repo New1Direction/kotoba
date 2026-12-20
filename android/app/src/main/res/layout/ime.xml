@@ -44,5 +44,15 @@
             android:background="@drawable/small_bg"
             android:contentDescription="Switch keyboard"
             android:src="@drawable/ic_keyboard" />
+
+        <ImageButton
+            android:id="@+id/undo"
+            android:layout_width="52dp"
+            android:layout_height="44dp"
+            android:layout_gravity="end|bottom"
+            android:layout_marginEnd="16dp"
+            android:background="@drawable/small_bg"
+            android:contentDescription="Remove last dictation"
+            android:src="@drawable/ic_undo" />
     </FrameLayout>
 </LinearLayout>

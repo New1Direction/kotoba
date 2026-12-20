@@ -87,6 +87,48 @@ class SetupActivity : Activity() {
             setOnCheckedChangeListener { _, on -> Engine.setPolishEnabled(this@SetupActivity, on) }
         })
 
+        fun toggle(label: String, on: Boolean, set: (Boolean) -> Unit) =
+            col.addView(android.widget.CheckBox(this).apply {
+                text = label
+                setTextColor(Color.WHITE)
+                isChecked = on
+                setOnCheckedChangeListener { _, v -> set(v) }
+            })
+        toggle("Drop \"um\" and \"uh\"", Engine.fillersEnabled(this)) { Engine.setFillersEnabled(this, it) }
+        toggle("Spoken commands: \"new line\", \"new paragraph\", \"scratch that\"",
+            Engine.commandsEnabled(this)) { Engine.setCommandsEnabled(this, it) }
+        toggle("No final period in search boxes and chat apps",
+            Engine.fieldAware(this)) { Engine.setFieldAware(this, it) }
+
+        text("Dictionary", 18f)
+        text("One entry per line. \"black well => Blackwell\" replaces words. " +
+            "A single line like \"Kotoba\" fixes spelling and capitals.", 13f, Color.parseColor("#9CA3AF"))
+        val words = EditText(this).apply {
+            setText(Engine.dictionaryText(this@SetupActivity))
+            hint = "black well => Blackwell"
+            setHintTextColor(Color.GRAY); setTextColor(Color.WHITE)
+            typeface = android.graphics.Typeface.MONOSPACE
+            // no autocorrect: these are the words a keyboard gets wrong
+            inputType = android.text.InputType.TYPE_CLASS_TEXT or
+                android.text.InputType.TYPE_TEXT_FLAG_MULTI_LINE or
+                android.text.InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
+            minLines = 4; gravity = Gravity.TOP
+        }
+        col.addView(words)
+        lateinit var wordsRow: TextView
+        button("Save dictionary") {
+            Engine.setDictionary(this, words.text.toString()) { n ->
+                runOnUiThread {
+                    wordsRow.text = when {
+                        n < 0 -> "✗ Could not save the dictionary"
+                        Engine.handle == 0L -> "✓ Saved. Applies when the model is loaded"
+                        else -> "✓ Saved: $n entries in use"
+                    }
+                }
+            }
+        }
+        wordsRow = text("", 13f, Color.parseColor("#9CA3AF"))
+
         text("Try it here:", 18f)
         col.addView(EditText(this).apply {
             hint = "Tap here, then hold the mic"

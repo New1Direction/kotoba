@@ -8,6 +8,15 @@ object KotobaNative {
 
     /** Strings starting with this char are errors, not transcripts. */
     const val ERR = '\u0001'
+    /** A [refine] result starting with this char: undo the last dictation, then type the rest. */
+    const val UNDO = '\u0002'
+
+    // refine flags; values match FLAG_* / MODE_SHIFT in kotoba-core/src/refine.rs
+    const val POLISH = 1
+    const val COMMANDS = 1 shl 1
+    const val FILLERS = 1 shl 2
+    const val NEWLINES = 1 shl 3
+    const val MODE_SHIFT = 8
 
     /** Returns a handle, or 0 on failure (see [lastError]). */
     /** [accel]: "cpu" or "xnnpack". */
@@ -28,6 +37,14 @@ object KotobaNative {
 
     /** Harper grammar/casing pass; [before] = text before the cursor. */
     external fun polish(handle: Long, text: String, before: String): String
+    /** Replace the personal dictionary (one entry per line). Returns entries kept, -1 on error. */
+    external fun setDictionary(handle: Long, text: String): Int
+    /**
+     * The whole text pass on a final transcript: fillers, dictionary, spoken
+     * commands, Harper, field mode. [flags]: [POLISH] etc. plus a
+     * [WritingMode] shifted by [MODE_SHIFT]. See [UNDO].
+     */
+    external fun refine(handle: Long, text: String, before: String, flags: Int): String
     /** Start building Harper in the background (only when polish is on). */
     external fun polishPrepare(handle: Long)
     external fun polishReady(handle: Long): Boolean
