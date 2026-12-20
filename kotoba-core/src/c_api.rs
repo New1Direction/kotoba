@@ -137,6 +137,76 @@ pub extern "C" fn kotoba_free(handle: *mut Kotoba) {
     }
 }
 
+// MARK: text pass (see include/kotoba.h)
+
+/// Replace the personal dictionary. Returns the number of entries kept, or
+/// -1 on failure. A null or empty text clears it.
+#[no_mangle]
+pub extern "C" fn kotoba_set_dictionary(
+    handle: *mut Kotoba,
+    text: *const c_char,
+    err_out: *mut *mut c_char,
+) -> i32 {
+    guarded(err_out, -1, || {
+        // SAFETY: null or a live handle from kotoba_load, used serially.
+        let k = unsafe { handle.as_mut() }.ok_or("handle is null")?;
+        let text = if text.is_null() { "" } else { str_arg(text, "text")? };
+        Ok(k.set_dictionary(text).min(i32::MAX as usize) as i32)
+    })
+}
+
+/// Start building Harper in the background. Needed once before
+/// `KOTOBA_REFINE_POLISH` has any effect; costs memory (see README).
+#[no_mangle]
+pub extern "C" fn kotoba_polish_prepare(handle: *mut Kotoba) {
+    let _ = catch_unwind(AssertUnwindSafe(|| {
+        // SAFETY: null or a live handle from kotoba_load, used serially.
+        if let Some(k) = unsafe { handle.as_mut() } {
+            k.polish_prepare();
+        }
+    }));
+}
+
+/// True once Harper is built.
+#[no_mangle]
+pub extern "C" fn kotoba_polish_ready(handle: *mut Kotoba) -> bool {
+    guarded(ptr::null_mut(), false, || {
+        // SAFETY: null or a live handle from kotoba_load, used serially.
+        Ok(unsafe { handle.as_ref() }.is_some_and(Kotoba::polish_ready))
+    })
+}
+
+/// Run the text pass over a final transcript. `before_cursor` may be null.
+/// `undo_previous` (optional) is set when the user said "scratch that" with
+/// nothing before it: remove the previous dictation, then type the result.
+/// Returns an owned string (possibly empty), or null on failure.
+#[no_mangle]
+pub extern "C" fn kotoba_refine(
+    handle: *mut Kotoba,
+    text: *const c_char,
+    before_cursor: *const c_char,
+    flags: u32,
+    undo_previous: *mut bool,
+    err_out: *mut *mut c_char,
+) -> *mut c_char {
+    guarded(err_out, ptr::null_mut(), || {
+        if !undo_previous.is_null() {
+            // SAFETY: writable output slot per the C contract.
+            unsafe { *undo_previous = false };
+        }
+        // SAFETY: null or a live handle from kotoba_load, used serially.
+        let k = unsafe { handle.as_ref() }.ok_or("handle is null")?;
+        let text = str_arg(text, "text")?;
+        let before = if before_cursor.is_null() { "" } else { str_arg(before_cursor, "before_cursor")? };
+        let r = k.refine(text, before, flags);
+        if !undo_previous.is_null() {
+            // SAFETY: as above.
+            unsafe { *undo_previous = r.undo_previous };
+        }
+        Ok(owned_string(r.text))
+    })
+}
+
 // MARK: desktop streaming (see include/kotoba.h)
 
 /// False for batch models. All calls on a given handle must be serialized.
@@ -444,6 +514,22 @@ mod tests {
         assert!(partial.is_null());
         assert!(take(kotoba_stream_end(h, id, &mut err)).is_empty());
         kotoba_free(h);
+    }
+
+    /// No model needed: every text-pass entry point rejects a null handle
+    /// and leaves its outputs in a defined state.
+    #[test]
+    fn text_pass_null_handle_is_an_error() {
+        let mut err: *mut c_char = ptr::null_mut();
+        let text = CString::new("scratch that").unwrap();
+        assert_eq!(kotoba_set_dictionary(ptr::null_mut(), text.as_ptr(), &mut err), -1);
+        assert!(take(err).contains("null"));
+        let mut undo = true;
+        let out = kotoba_refine(ptr::null_mut(), text.as_ptr(), ptr::null(), 0, &mut undo, &mut err);
+        assert!(out.is_null() && !undo);
+        assert!(take(err).contains("null"));
+        assert!(!kotoba_polish_ready(ptr::null_mut()));
+        kotoba_polish_prepare(ptr::null_mut());
     }
 
     #[test]

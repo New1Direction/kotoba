@@ -7,13 +7,18 @@
 //!   - streaming (`streaming_config.json` + `*.ort`): audio is encoded while it
 //!     is captured and partial text can be decoded mid-utterance.
 //!
+//! * A rules-only text pass (`refine`) between the recogniser and the text
+//!   field: fillers, personal dictionary, spoken commands, Harper, field mode.
+//!
 //! Everything here returns `Result<_, String>`; the JNI layer (`jni_api`)
 //! turns errors and panics into strings and never unwinds into the JVM.
 
 mod agc;
 mod c_api;
+pub mod dict;
 mod jni_api;
 pub mod polish;
+pub mod refine;
 mod vad;
 
 use std::path::Path;
@@ -81,6 +86,8 @@ pub struct Kotoba {
     /// build on the tablet); until then polish() passes text through.
     polisher: Arc<Mutex<Option<polish::Polisher>>>,
     polisher_started: bool,
+    /// The user's word list (see `dict`). Empty until `set_dictionary`.
+    dictionary: dict::Dictionary,
 }
 
 /// Timing for the last finished utterance (milliseconds).
@@ -162,7 +169,35 @@ impl Kotoba {
             model_name: dir_name(model_dir),
             polisher: Arc::new(Mutex::new(None)),
             polisher_started: false,
+            dictionary: dict::Dictionary::default(),
         })
+    }
+
+    /// Replace the personal dictionary (format: see `dict`). Returns the
+    /// number of entries kept. An empty text clears it.
+    pub fn set_dictionary(&mut self, text: &str) -> usize {
+        self.dictionary = dict::Dictionary::parse(text);
+        log::info!("kotoba: dictionary has {} entries", self.dictionary.len());
+        self.dictionary.len()
+    }
+
+    /// The whole text pass over a final transcript: fillers, dictionary,
+    /// spoken commands, Harper (if `FLAG_POLISH` and it is built), field
+    /// mode. `flags`: see `refine::FLAG_*` and `refine::MODE_*`.
+    pub fn refine(&self, text: &str, before_cursor: &str, flags: u32) -> refine::Refined {
+        let opts = refine::Options::from_flags(flags);
+        let t = Instant::now();
+        let mut guard = self.polisher.lock().unwrap_or_else(|p| p.into_inner());
+        let polisher = if opts.polish { guard.as_mut() } else { None };
+        let harper = polisher.is_some();
+        let out = refine::refine(text, before_cursor, &opts, &self.dictionary, polisher);
+        // Dictated text is private. Log timing and what ran, never the words.
+        log::info!(
+            "kotoba: refine {} us (harper={harper}, undo={})",
+            t.elapsed().as_micros(),
+            out.undo_previous
+        );
+        out
     }
 
     /// Harper pass over a final transcript. `before_cursor` is the text
@@ -357,7 +392,7 @@ fn ms(n: usize) -> u64 {
     (n as u64 * 1000) / SAMPLE_RATE as u64
 }
 
-fn clean(s: &str) -> String {
+pub(crate) fn clean(s: &str) -> String {
     s.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
