@@ -23,10 +23,13 @@ internal class Dictation(
     private val session: DictationGate.Session,
     /** If non-null, the raw capture is written here as a WAV (debugging). */
     private val debugWav: java.io.File?,
-    /** Text before the cursor, for Harper's sentence-start casing; null = no polish. */
-    private val polishContext: String?,
+    /** Text before the cursor, for sentence-start casing. */
+    private val before: String,
+    /** [KotobaNative.refine] flags for the field this utterance goes into. */
+    private val refineFlags: Int,
     private val onPartial: (String) -> Unit,
-    private val onFinal: (text: String, stats: String) -> Unit,
+    /** [heard]: the recogniser produced words, even if [text] ended up empty. */
+    private val onFinal: (text: String, stats: String, heard: Boolean) -> Unit,
     private val onError: (String) -> Unit,
 ) {
     private val main = Handler(Looper.getMainLooper())
@@ -156,8 +159,9 @@ internal class Dictation(
         }
         if (KotobaNative.isError(text)) { fail(text.substring(1)); return }
         val tp = SystemClock.elapsedRealtime()
-        val polished = if (polishContext != null && text.isNotEmpty()) {
-            KotobaNative.polish(handle, text, polishContext).let { if (KotobaNative.isError(it)) text else it }
+        // fillers, dictionary, spoken commands, Harper, field mode; raw text if it fails
+        val polished = if (text.isNotEmpty()) {
+            KotobaNative.refine(handle, text, before, refineFlags).let { if (KotobaNative.isError(it)) text else it }
         } else text
         val polishMs = SystemClock.elapsedRealtime() - tp
         val latency = SystemClock.elapsedRealtime() - releasedAt
@@ -166,7 +170,7 @@ internal class Dictation(
             "infer_after_release=${t.getOrNull(3)}ms polish=${polishMs}ms release_to_text=${latency}ms"
         Log.i(Engine.TAG, "LATENCY $stats")
         post {
-            if (current() && !failed.get()) onFinal(polished, stats)
+            if (current() && !failed.get()) onFinal(polished, stats, text.isNotEmpty())
             else onError("dictation was interrupted")
         }
     }

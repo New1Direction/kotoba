@@ -5,6 +5,10 @@ Offline hold-to-talk dictation keyboard for Android. All speech logic is Rust
 on ONNX Runtime, Silero VAD, AGC, JNI. Kotlin is only the `InputMethodService`
 shell, audio capture, and a setup screen.
 
+After the recogniser, a rules-only [text pass](#text-pass) cleans the result:
+personal dictionary, "um" removal, spoken commands, Harper grammar, and
+field-aware endings. No second model, so it fits the 2 GB tablet.
+
 Target: ZTE K87CA, Android 10, **armeabi-v7a** (4× Cortex-A53 @ 1.3 GHz, 2 GB RAM).
 
 ## Layout
@@ -15,6 +19,8 @@ kotoba-core/        Rust cdylib (libkotoba_core.so) + host tests
   src/vad.rs        Silero trim (batch) and online gate (streaming)
   src/agc.rs        causal gain control (quiet / far-field mics)
   src/polish.rs     Harper grammar/casing pass on the final text
+  src/dict.rs       personal dictionary: replacements and fixed spellings
+  src/refine.rs     the text pass: fillers, dictionary, commands, Harper, field mode
   src/jni_api.rs    JNI exports, catch_unwind on every entry point
   src/c_api.rs      Desktop C ABI for one-shot recognition, streams and VAD
   include/kotoba.h  C and C++ header with stream ownership rules
@@ -47,6 +53,8 @@ first session.
 | `transcribe(h, FloatArray): String` | one-shot, VAD-trimmed |
 | `streamBegin(h)` / `streamPush(h, pcm, allowPartial): String?` / `streamEnd(h): String` | incremental; partial text or null |
 | `polish(h, text, textBeforeCursor): String` | Harper pass on a final transcript |
+| `refine(h, text, textBeforeCursor, flags): String` | the whole [text pass](#text-pass); a leading U+0002 means "undo the last dictation first" |
+| `setDictionary(h, text): Int` | replace the word list; returns entries kept, -1 on error |
 | `polishPrepare(h)` / `polishReady(h)` | build Harper in the background / check it |
 | `free(h)` | |
 
@@ -58,15 +66,18 @@ An overrun discards the utterance and asks the user to repeat it. Finger
 cancellation, editor changes and model replacement invalidate older callbacks.
 Android password input variations disable dictation.
 
-The standalone host check for editor and model replacement needs a local
-Kotlin compiler and JVM.
+The standalone host checks for editor and model replacement, and for
+picking the field mode, need a local Kotlin compiler and JVM.
 
 ```bash
 src=android/app/src
 out=$(mktemp -d)
 kotlinc "$src/main/java/com/kotoba/ime/DictationGate.kt" \
-  "$src/test/java/com/kotoba/ime/DictationGateTest.kt" -d "$out"
+  "$src/main/java/com/kotoba/ime/WritingMode.kt" \
+  "$src/test/java/com/kotoba/ime/DictationGateTest.kt" \
+  "$src/test/java/com/kotoba/ime/WritingModeTest.kt" -d "$out"
 kotlin -classpath "$out" com.kotoba.ime.DictationGateTestKt
+kotlin -classpath "$out" com.kotoba.ime.WritingModeTestKt
 ```
 
 ## macOS streaming
@@ -74,7 +85,8 @@ kotlin -classpath "$out" com.kotoba.ime.DictationGateTestKt
 Build with `cargo build --locked --release -p kotoba-core`. The library is
 `target/release/libkotoba_core.dylib`. Run
 `cargo test --locked --release -p kotoba-core` with the model files, local
-runtime and WAV fixtures in place. See [kotoba.h](kotoba-core/include/kotoba.h)
+runtime and WAV fixtures in place. The library and its text-pass tests also
+build on Linux. See [kotoba.h](kotoba-core/include/kotoba.h)
 for the complete ABI. Calls on a single handle must be serialized.
 
 1. Call `kotoba_set_ort_dylib` before loading the first model. Pass the
@@ -92,6 +104,10 @@ for the complete ABI. Calls on a single handle must be serialized.
    A failed push on the current token also aborts its stream. Free every
    returned string, including errors and empty finals, with `kotoba_string_free`.
    Release the model with `kotoba_free` after its last call.
+6. Optional: pass the final text through `kotoba_refine` (the
+   [text pass](#text-pass)) with the `KOTOBA_REFINE_*` flags. Load the word
+   list once with `kotoba_set_dictionary`. For Harper, call
+   `kotoba_polish_prepare` and wait for `kotoba_polish_ready`.
 
 The macOS Moonshine streaming loader uses sequential graph execution in
 each of its five ONNX sessions. It preserves the requested intra-op thread
@@ -128,6 +144,48 @@ What mattered on this CPU:
   for a partial when the worker is caught up.
 - XNNPACK EP: no measurable gain over the CPU EP for these graphs.
 
+## Text pass
+
+Runs once on the final transcript, in this order. Each step has a switch on
+the setup screen. Tests: `cargo test --release -p kotoba-core --lib -- dict:: refine::`
+(no models needed).
+
+| step | example | notes |
+|---|---|---|
+| fillers | "Um, I think so." → "I think so." | um, umm, uh, uhh, uhm, erm. "Uh oh" and "uh-huh" stay |
+| dictionary | "black well" → "Blackwell" | your word list, see below |
+| "scratch that" | "Send it to John. Scratch that. Send it to Mary." → "Send it to Mary." | said alone, it removes the previous dictation |
+| Harper | "an test" → "a test" | see [Grammar polish](#grammar-polish-harper) |
+| "new line", "new paragraph" | "Hi John. New line. How are you?" → two lines | multi-line fields only |
+| field mode | "Best pizza near me." → "Best pizza near me" | no final period in search boxes, address bars, name and subject fields, and chat apps |
+
+Spoken commands only fire where they cannot be ordinary speech: as a clause
+of their own, or as the last words of the utterance. "Start a new line of
+products" and "scratch that itch" stay text.
+
+**Dictionary.** Setup screen → Dictionary. One entry per line:
+
+```text
+black well => Blackwell     replacement: whole words, any casing
+Kotoba                      term: always spelled and cased like this
+# comment
+```
+
+It is stored in the app's private files (`dictionary.txt`), at most 2,000
+entries. Matching is on word boundaries, the longest entry wins, and the
+output of one entry is never fed to another.
+
+**Undo.** The key at the bottom right removes the last dictation. It only
+deletes when that text is still right before the cursor.
+
+**Field mode.** `WritingMode.kt` reads the field's input type, IME action and
+app package. Chat is a short-message field, a send action, or a known chat
+app (the list is in that file).
+
+Cost: the rules (everything except Harper) took 46 µs per call on an x86
+desktop with a 2,000-entry dictionary and a 33-word utterance. Not yet
+measured on the tablet.
+
 ## Grammar polish (Harper)
 
 Final transcripts go through [Harper](https://github.com/Automattic/harper)
@@ -155,8 +213,9 @@ No false fixes on the six benchmark sentences (all left unchanged).
 ## Debugging
 
 - `adb logcat -s kotoba` reports model and timing information including
-  `audio`, `infer_after_release`, `polish` and `release_to_text`. The IME
-  no longer logs raw or polished transcripts.
+  `audio`, `infer_after_release`, `polish` (now the whole text pass) and
+  `release_to_text`. The IME no longer logs raw or polished transcripts,
+  and never logs dictionary entries.
 - Debug WAV capture is off by default. Only use it with explicit consent
   and disposable, non-sensitive speech. A developer can create a `debug`
   flag in `/sdcard/Android/data/com.kotoba.ime/files/` to enable it.
