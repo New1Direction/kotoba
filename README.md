@@ -5,9 +5,9 @@ dictate or use Tap mode to start and stop. Moonshine Tiny runs on the device.
 The keyboard requests microphone access only. Its models are bundled in the
 APK, and it has no internet permission.
 
-**0.2.0 beta 1** targets 32-bit ARM and ARM64. The original ZTE K87CA
+**0.2.0 beta 2** targets 32-bit ARM and ARM64. The original ZTE K87CA
 (Android 10, 4 × Cortex-A53 at 1.3 GHz, 2 GB RAM) remains the reference device.
-This beta is for testing. There is no store listing. See the
+Beta 2 keeps the same speech models and makes grammar edits optional. See the
 [beta checklist](docs/BETA.md) for what still needs hardware verification.
 
 ## Start dictating
@@ -22,14 +22,32 @@ This beta is for testing. There is no store listing. See the
 4. Turn **Review** on to keep previews inside the keyboard. Compare the cleaned
    version with the original speech transcript, then insert or discard. The
    original bypasses cleanup and undo commands. Selecting text also turns on
-   review for that dictation. The review is cleared on a field change.
+   review for that dictation. Use **Trim** to tap unwanted words and cross them
+   out. Tap again to restore them, or **Reset** to discard all cuts. Switching
+   between original and cleaned text resets the cuts. Trim works on up to
+   200 words and 4,096 UTF-16 code units. Reviews clear on field changes.
 5. Say “New bullet. Buy milk. New bullet. Call Sam.” in a multiline field.
    Pause before and after each command. For punctuation try “Ready. Insert
    question mark.” See the [command list](#text-pass).
 
-The keyboard keeps no history. With Review off, the receiving app sees live
-composing text. An app can keep text it has already received. Turn on Review
-before dictating sensitive material. The dictionary stays in private app files unless you export it. Android password fields disable dictation.
+Tap the style in the top row to switch output.
+
+| Style | What happens |
+| --- | --- |
+| Format (default) | Apply your dictionary, spoken commands and field punctuation. Skip automatic grammar changes and filler removal. |
+| Original | Keep the recognizer's words. Commands remain literal and the dictionary is bypassed. |
+| Polish | Offer grammar and filler edits. Review changes before anything reaches the editor. |
+
+A spoken command to remove a previous dictation always needs confirmation.
+The keyboard keeps no transcript history. With Review off, Format and Original
+can show live composing text in the receiving app. An app can keep text it has
+already received. Turn on Review before dictating sensitive material. The
+dictionary stays in private app files unless you export it. Android password
+fields disable dictation.
+
+For a local check, open **Tablet check** in setup, select the streaming
+model and tap **Run tablet check**. This works before granting microphone
+access. The [test instructions](docs/BETA.md) explain the comparison.
 
 The Kotlin input method handles recording, review and editor integration.
 The Rust engine uses Moonshine via [transcribe-rs](https://github.com/cjpais/transcribe-rs)
@@ -81,7 +99,10 @@ scripts/build.sh --beta
 - Personal and beta packages use the local debug signing key. They are for
   private testing. Upgrades require the same key. A different key requires
   uninstalling the previous test package, which clears its dictionary.
-  Production `assembleRelease` is unsigned. Keep release keys outside Git.
+  Export your words first.
+- `scripts/build.sh --release` builds an unsigned APK with both ARM targets.
+  [Sign and verify the release](docs/BETA.md#owner-signing) separately.
+  Production upgrades require a consistent owner key. Keep it outside Git.
 
 ONNX Runtime is loaded at runtime (`ort` `load-dynamic`): the app passes
 `nativeLibraryDir/libonnxruntime.so` and Rust sets `ORT_DYLIB_PATH` before the
@@ -181,7 +202,8 @@ What mattered on this CPU:
 
 ## Text pass
 
-Runs once on the final transcript, in this order. The spoken commands
+Runs once on the final transcript in Format and Polish. The table lists
+all available rules in execution order. Fillers and Harper are Polish-only. The spoken commands
 switch controls undo, line breaks, bullets and punctuation. Tests: `cargo test --release -p kotoba-core --lib -- dict:: refine::`
 (no models needed).
 
@@ -189,7 +211,7 @@ switch controls undo, line breaks, bullets and punctuation. Tests: `cargo test -
 |---|---|---|
 | fillers | "Um, I think so." → "I think so." | um, umm, uh, uhh, uhm, erm. "Uh oh" and "uh-huh" stay |
 | dictionary | "black well" → "Blackwell" | your word list, see below |
-| "scratch that" | "Send it to John. Scratch that. Send it to Mary." → "Send it to Mary." | said alone, it removes the previous dictation |
+| "scratch that" | "Send it to John. Scratch that. Send it to Mary." → "Send it to Mary." | said alone, it asks to remove the previous dictation |
 | Harper | "an test" → "a test" | see [Grammar polish](#grammar-polish-harper) |
 | field mode | "Best pizza near me." → "Best pizza near me" | no final period in search boxes, address bars, name and subject fields, and chat apps |
 | "new line", "new paragraph" | "Hi John. New line. How are you?" → two lines | multi-line fields only |
@@ -232,16 +254,17 @@ measured on the tablet.
 
 ## Grammar polish (Harper)
 
-Final transcripts go through [Harper](https://github.com/Automattic/harper)
+In Polish mode, final transcripts can go through [Harper](https://github.com/Automattic/harper)
 (`harper-core` 2.0.0; 3.x needs a newer rustc than 1.92), fully offline:
 
-- Auto-applies only fixes for dictation mistakes: a/an, lowercase "i",
+- Suggests fixes for common dictation mistakes including a/an, lowercase "i",
   repeated words, their/they're, "could of", comma spacing. Spelling, style
-  (e.g. Oxford comma) and rewording lints are never applied, so names and
-  your phrasing stay as spoken.
+  (e.g. Oxford comma) and rewording lints are excluded. Review the suggested words before accepting.
 - Context-aware casing: dictating after "Buy milk and " turns Moonshine's
   "The …" into "the …", but keeps "I", "Friday", "John", "NASA".
-- Toggle on the setup screen ("Fix grammar & casing offline"), on by default.
+- Enable “Fix grammar and casing offline” under Polish options. Starting in
+  Format or Original skips the grammar load. After it loads, switching back
+  leaves its cache in memory until the process exits.
 
 Cost on the tablet:
 

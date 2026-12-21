@@ -8,6 +8,9 @@ bt="$ANDROID_HOME/build-tools/34.0.0"
 "$bt/zipalign" -c 4 "$apk"
 badging=$("$bt/aapt" dump badging "$apk")
 grep -F "package: name='$package'" <<< "$badging"
+if grep -q 'instrumentation' <<< "$("$bt/aapt" dump xmltree "$apk" AndroidManifest.xml)"; then
+    echo "Test instrumentation in installable build" >&2; exit 1
+fi
 if grep -q 'application-debuggable' <<< "$badging"; then
     echo "Unexpected debuggable APK" >&2; exit 1
 fi
@@ -43,6 +46,10 @@ with zipfile.ZipFile(sys.argv[1]) as apk:
                         sys.exit(f'Unaligned ARM64 segment: {name}')
     for line in Path(sys.argv[3]).read_text().splitlines():
         digest, path = line.split()
+        if path.startswith('kotoba-core/tests/fixtures/'):
+            if hashlib.sha256(apk.read('assets/' + Path(path).name)).hexdigest() != digest:
+                sys.exit(f'Fixture mismatch: {path}')
+            continue
         if not path.startswith('models/') or '.int8.' in path:
             continue
         name = 'assets/' + path.replace('/moonshine-tiny/', '/moonshine-tiny-fp32/')
@@ -55,6 +62,6 @@ with zipfile.ZipFile(sys.argv[1]) as apk:
     for path in ('LICENSE', 'THIRD_PARTY.md', 'transcribe-rs-LICENSE'):
         if not apk.read('assets/notices/' + path):
             sys.exit(f'Empty notice: {path}')
-    print('Native libraries, models and notices verified.')
+    print('Native libraries, models, replay clips and notices verified.')
 PY
 shasum -a 256 "$apk"

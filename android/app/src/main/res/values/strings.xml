@@ -12,4 +12,15 @@
     <string name="grammar">Fix grammar and casing offline</string>
     <string name="preparing">Preparing offline recognition…</string>
     <string name="english_voice">English (voice)</string>
+    <string name="trim">Trim</string>
+    <string name="reset_trim">Reset</string>
+    <string name="trim_hint">Tap a word to remove or restore it · %1$d removed</string>
+    <string name="save_first">Save some words first.</string>
+    <string name="legacy_cleanup">Compare with beta 1 cleanup (loads grammar until the app exits)</string>
+    <string name="no_picker">No document picker available on this device.</string>
+    <string name="preview_words">Preview only. Check your words and tap Save dictionary.</string>
+    <string name="cancel_check">Cancel check</string>
+    <string name="check_engine">Checking the speech engine…</string>
+    <string name="check_step">Checking clip %1$d of %2$d…</string>
+    <string name="run_check">Run tablet check</string>
 </resources>

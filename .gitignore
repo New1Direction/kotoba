@@ -11,3 +11,12 @@
 /third_party/
 .DS_Store
 /android/.kotlin/
+# Local signing material
+*.keystore
+*.jks
+*.p12
+*.pfx
+*.pem
+*.pk8
+*.key
+*.idsig

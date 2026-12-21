@@ -22,5 +22,6 @@ fun main() {
     check(OutputMode.POLISH.needsReview(false, false, changed))
     check(!OutputMode.POLISH.needsReview(false, false, Transcript.decode(raw, raw)))
     check(!OutputMode.FORMAT.needsReview(false, false, changed))
+    check(OutputMode.FORMAT.needsReview(false, false, Transcript.decode("Scratch that", "\u0002")))
     println("Output profiles, raw bypass and review policy passed")
 }

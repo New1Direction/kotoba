@@ -11,13 +11,23 @@ package=com.kotoba.ime
 task=assemblePersonal
 install=false
 for arg in "$@"; do
+  if [[ ("$arg" == --release || "$arg" == --beta) && "$variant" != personal ]]; then
+    echo "Choose a single build type." >&2; exit 2
+  fi
   case "$arg" in
+    --release) variant=release; package=com.kotoba.ime; task=assembleRelease ;;
     --beta) variant=beta; package=com.kotoba.ime.beta; task=assembleBeta ;;
     --install) install=true ;;
-    *) echo "Usage: scripts/build.sh [--beta] [--install]" >&2; exit 2 ;;
+    *) echo "Usage: scripts/build.sh [--beta | --release] [--install]" >&2; exit 2 ;;
   esac
 done
 
+if [[ "$variant" == release ]]; then
+  if $install || [[ "$ABI" != "armeabi-v7a,arm64-v8a" ]]; then
+    echo "Release builds require both ARM ABIs and a separate owner signing step before installation." >&2
+    exit 2
+  fi
+fi
 scripts/fetch.sh
 IFS=, read -ra abis <<< "$ABI"
 targets=()
@@ -26,6 +36,11 @@ for abi in "${abis[@]}"; do targets+=(-t "$abi"); done
 export CARGO_TARGET_AARCH64_LINUX_ANDROID_RUSTFLAGS="${CARGO_TARGET_AARCH64_LINUX_ANDROID_RUSTFLAGS:-} -C link-arg=-Wl,-z,max-page-size=16384"
 cargo ndk "${targets[@]}" -P 29 -o android/app/src/main/jniLibs build --locked --release -p kotoba-core
 (cd android && ./gradlew --no-daemon -q ":app:$task")
+if [[ "$variant" == release ]]; then
+  test -s android/app/build/outputs/apk/release/app-release-unsigned.apk
+  echo "Unsigned APK ready. Use scripts/sign-release.sh with your release key."
+  exit 0
+fi
 apk=android/app/build/outputs/apk/$variant/app-$variant.apk
 scripts/check-apk.sh "$apk" "$package"
 if $install; then

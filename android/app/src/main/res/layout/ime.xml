@@ -28,6 +28,7 @@
     <LinearLayout android:id="@+id/actions" android:layout_width="match_parent"
         android:layout_height="wrap_content" android:orientation="horizontal" android:visibility="gone">
         <Button android:id="@+id/reject" style="@style/BarButton" android:text="@string/discard" />
+        <Button android:id="@+id/trim" style="@style/BarButton" android:text="@string/trim" />
         <Button android:id="@+id/original" style="@style/BarButton" android:text="@string/original" />
         <Button android:id="@+id/accept" style="@style/BarButton" android:text="@string/insert"
             android:textColor="#FFFBBF24" />

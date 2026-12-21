@@ -90,7 +90,7 @@ class SetupActivity : Activity() {
             (getSystemService(INPUT_METHOD_SERVICE) as InputMethodManager).showInputMethodPicker()
         }
         text("Try it here", 20f, accent)
-        text("Hold the mic or switch to Tap mode. Turn on Review to compare the original and cleaned text before inserting.", 15f, muted)
+        text("Hold the mic or switch to Tap mode. Turn on Review to compare the original and cleaned text before inserting. Use Trim to cross out unwanted words. Tap again to restore them.", 15f, muted)
         col.addView(EditText(this).apply {
             hint = "Tap here, then use the mic"
             setHintTextColor(muted)
@@ -186,7 +186,7 @@ class SetupActivity : Activity() {
         text("Import previews a local text file before saving. Export copies your saved words as plain text to the location you choose.", 14f, muted)
         button("Import dictionary…") { chooseFile(OPEN_WORDS) }
         button("Export saved dictionary…") {
-            if (Engine.dictionaryText(this).isBlank()) wordsRow.text = "Save some words first."
+            if (Engine.dictionaryText(this).isBlank()) wordsRow.setText(R.string.save_first)
             else chooseFile(SAVE_WORDS)
         }
         text("Privacy", 20f, accent)
@@ -195,11 +195,11 @@ class SetupActivity : Activity() {
         text("Tablet check", 20f, accent)
         text("Plays two bundled English samples internally three times each, then silence. No mic or saved words. Leave this screen open for about a minute. Dictation pauses during the check.", 14f, muted)
         baseline = android.widget.CheckBox(this).apply {
-            text = "Compare with beta 1 cleanup (loads grammar until the app exits)"
+            setText(R.string.legacy_cleanup)
             setTextColor(Color.WHITE)
         }
         col.addView(baseline)
-        runCheck = button("Run tablet check") {
+        runCheck = button(getString(R.string.run_check)) {
             if (checkToken == null) tabletCheck(baseline.isChecked)
             else checkToken?.set(true)
         }
@@ -220,7 +220,7 @@ class SetupActivity : Activity() {
                 if (!open) putExtra(Intent.EXTRA_TITLE, "kotoba-dictionary.txt")
             }, request)
         } catch (_: android.content.ActivityNotFoundException) {
-            wordsRow.text = "No document picker available on this device."
+            wordsRow.setText(R.string.no_picker)
         }
     }
 
@@ -246,7 +246,7 @@ class SetupActivity : Activity() {
                         .setNegativeButton("Cancel", null)
                         .setPositiveButton("Preview") { _, _ ->
                             words.setText(imported)
-                            wordsRow.text = "Preview only. Check your words and tap Save dictionary."
+                            wordsRow.setText(R.string.preview_words)
                         }.show()
                 }
             }, "kotoba-import").start()
@@ -324,9 +324,9 @@ class SetupActivity : Activity() {
     private fun tabletCheck(legacy: Boolean) {
         val token = java.util.concurrent.atomic.AtomicBoolean()
         checkToken = token
-        runCheck.text = "Cancel check"
+        runCheck.setText(R.string.cancel_check)
         baseline.isEnabled = false
-        log.text = "Checking the speech engine…"
+        log.setText(R.string.check_engine)
         val app = applicationContext
         Engine.run {
             var report = "Select the streaming model and wait for it to load first."
@@ -344,7 +344,7 @@ class SetupActivity : Activity() {
                                 DeviceCheck.run(h, { name -> app.assets.open(name).use { it.readBytes() } },
                                     legacy, pss = { android.os.Debug.getPss().toInt() }, cancelled = token::get
                                 ) { i, n ->
-                                    runOnUiThread { if (!token.get()) log.text = "Checking clip $i of $n…" }
+                                    runOnUiThread { if (!token.get()) log.setText(getString(R.string.check_step, i, n)) }
                                 }
                             } finally {
                                 check(KotobaNative.setDictionary(h, saved) >= 0)
@@ -371,7 +371,7 @@ class SetupActivity : Activity() {
                         log.text = listOf(message, lastReport).filter { it.isNotEmpty() }.joinToString("\n\n")
                         if (complete && !token.get()) lastReport = message
                         checkToken = null
-                        runCheck.text = "Run tablet check"
+                        runCheck.setText(R.string.run_check)
                         baseline.isEnabled = true
                     }
                 }

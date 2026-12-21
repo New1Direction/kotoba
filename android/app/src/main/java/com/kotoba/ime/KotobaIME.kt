@@ -8,6 +8,11 @@ import android.graphics.Color
 import android.inputmethodservice.InputMethodService
 import android.os.Handler
 import android.os.SystemClock
+import android.text.SpannableString
+import android.text.Spanned
+import android.text.TextPaint
+import android.text.method.LinkMovementMethod
+import android.text.style.ClickableSpan
 import android.view.HapticFeedbackConstants
 import android.view.MotionEvent
 import android.view.View
@@ -40,6 +45,7 @@ class KotobaIME : InputMethodService() {
     )
     private var pending: Pending? = null
     private var original = false
+    private var trim: ReviewTrim? = null
 
     override fun onCreate() {
         super.onCreate()
@@ -109,12 +115,22 @@ class KotobaIME : InputMethodService() {
         panel.findViewById<View>(R.id.cancel).setOnClickListener { cancel() }
         panel.findViewById<View>(R.id.reject).setOnClickListener { cancel() }
         panel.findViewById<View>(R.id.original).setOnClickListener {
+            trim = null
             original = !original
             displayReview()
         }
+        panel.findViewById<View>(R.id.trim).setOnClickListener {
+            val edit = pending?.result?.choice(original) ?: return@setOnClickListener
+            val starting = trim == null
+            trim = if (starting) ReviewTrim.create(edit.text) else null
+            displayReview()
+            if (starting && trim == null) message("Use shorter phrases to trim individual words")
+        }
         panel.findViewById<View>(R.id.accept).setOnClickListener {
             val p = pending ?: return@setOnClickListener
-            val edit = p.result.choice(original)
+            val chosen = p.result.choice(original)
+            val edit = trim?.let { chosen.copy(text = it.result()) } ?: chosen
+            if (!edit.undo && edit.text.isEmpty()) return@setOnClickListener
             discard()
             idle()
             if (p.owner !== currentInputConnection || context(p.owner) != p.before ||
@@ -179,8 +195,10 @@ class KotobaIME : InputMethodService() {
         active = null
         recording = false
         pending = null
+        trim = null
         original = false
         if (::panel.isInitialized) {
+            transcript.movementMethod = null
             transcript.text = ""
             status.text = ""
             mic.isActivated = false
@@ -267,10 +285,12 @@ class KotobaIME : InputMethodService() {
             onFinal = { result ->
                 if (accepts() && !recording) {
                     val hadPreview = composing === connection
-                    composing = null
+                    val confirm = result.raw.isNotEmpty() && mode.needsReview(review, selection.isNotEmpty(), result)
+                    // A spoken undo always requires approval. Remove its live preview first.
+                    if (!confirm) composing = null
                     discard()
                     idle()
-                    if (result.raw.isNotEmpty() && mode.needsReview(review, selection.isNotEmpty(), result)) {
+                    if (confirm) {
                         pending = Pending(connection, result, before, selection)
                         displayReview()
                     } else {
@@ -318,7 +338,13 @@ class KotobaIME : InputMethodService() {
         show(R.id.preview, true)
         show(R.id.actions, true)
         message(if (original) "Original speech" else "Review before inserting")
+        transcript.movementMethod = null
         transcript.text = edit.preview()
+        val draft = trim
+        panel.findViewById<Button>(R.id.trim).apply {
+            visibility = if (!edit.undo && ReviewTrim.available(edit.text)) View.VISIBLE else View.GONE
+            setText(if (draft == null) R.string.trim else R.string.reset_trim)
+        }
         panel.findViewById<ScrollView>(R.id.preview).scrollTo(0, 0)
         panel.findViewById<Button>(R.id.original).apply {
             visibility = if (result.cleaned == result.raw && !result.undo) View.GONE else View.VISIBLE
@@ -331,6 +357,33 @@ class KotobaIME : InputMethodService() {
                 else -> "Replace"
             }
             isEnabled = edit.undo || edit.text.isNotEmpty()
+            alpha = if (isEnabled) 1f else 0.45f
+        }
+        if (draft != null) showTrim(draft)
+    }
+
+    // Runs only while the user explicitly edits a completed review.
+    private fun showTrim(draft: ReviewTrim) {
+        val styled = SpannableString(draft.source)
+        draft.ranges.forEachIndexed { i, range ->
+            styled.setSpan(object : ClickableSpan() {
+                override fun onClick(widget: View) {
+                    if (trim !== draft) return
+                    draft.toggle(i)
+                    showTrim(draft)
+                }
+                override fun updateDrawState(ds: TextPaint) {
+                    ds.isUnderlineText = false
+                    ds.isStrikeThruText = draft.omitted(i)
+                    ds.color = if (draft.omitted(i)) Color.rgb(252, 165, 165) else Color.WHITE
+                }
+            }, range.first, range.last + 1, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+        }
+        transcript.movementMethod = LinkMovementMethod.getInstance()
+        transcript.text = styled
+        message(getString(R.string.trim_hint, draft.count))
+        panel.findViewById<Button>(R.id.accept).apply {
+            isEnabled = draft.count < draft.ranges.size
             alpha = if (isEnabled) 1f else 0.45f
         }
     }

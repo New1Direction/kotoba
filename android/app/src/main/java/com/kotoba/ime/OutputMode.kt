@@ -22,7 +22,7 @@ internal enum class OutputMode(val label: String) {
 
     /** Proposed rewrites are always optional. Never preview these in the editor. */
     fun needsReview(always: Boolean, selected: Boolean, result: Transcript) =
-        always || selected || (this == POLISH && (result.raw != result.cleaned || result.undo))
+        always || selected || result.undo || (this == POLISH && result.raw != result.cleaned)
 
     companion object {
         const val RAW = -1 // local sentinel only, never a native bit mask

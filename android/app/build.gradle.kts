@@ -65,7 +65,7 @@ android {
     }
 
     sourceSets["main"].assets.srcDir(genAssets)
-    sourceSets["main"].assets.srcDir(rootProject.file("../kotoba-core/tests/fixtures"))
+    sourceSets["main"].assets.srcDir(layout.buildDirectory.dir("generated/replayAssets"))
 
     packaging {
         // extract .so files to nativeLibraryDir so ORT_DYLIB_PATH can point at
@@ -85,4 +85,8 @@ val notices = tasks.register<Sync>("syncNotices") {
     from(rootProject.file("../vendor/transcribe-rs/LICENSE")) { rename { "transcribe-rs-LICENSE" } }
     into(genAssets.map { it.dir("notices") })
 }
-tasks.named("preBuild") { dependsOn(syncModels, notices) }
+val replayAssets = tasks.register<Sync>("syncReplayAssets") {
+    from(rootProject.file("../kotoba-core/tests/fixtures")) { include("fox.wav", "report.wav") }
+    into(layout.buildDirectory.dir("generated/replayAssets"))
+}
+tasks.named("preBuild") { dependsOn(syncModels, notices, replayAssets) }

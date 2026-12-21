@@ -30,28 +30,41 @@ class SmokeTest : Instrumentation() {
                 val view = setup.layoutInflater.inflate(R.layout.ime, null)
                 check(view.findViewById<android.view.View>(R.id.mic) != null)
                 check(view.findViewById<android.view.View>(R.id.output_mode) != null)
+                check(view.findViewById<android.view.View>(R.id.trim) != null)
             }
             val done = CountDownLatch(1)
-            var outcome: Result<DeviceCheck.Result>? = null
+            var outcome: Result<Pair<DeviceCheck.Result, DeviceCheck.Result>>? = null
             Engine.run {
                 outcome = runCatching {
                     check(Engine.streaming && Engine.loadedThreads == 1 && Engine.loadedAccel == "cpu")
                     check(Engine.utterances.reserve())
                     try {
+                        check(Engine.utterances.begin() == null)
                         check(!KotobaNative.polishReady(Engine.handle))
-                        DeviceCheck.run(Engine.handle, { app.assets.open(it).use { f -> f.readBytes() } },
-                            rounds = 1, pss = { Debug.getPss().toInt() })
+                        fun measure(legacy: Boolean) = DeviceCheck.run(Engine.handle,
+                            { app.assets.open(it).use { f -> f.readBytes() } },
+                            legacy = legacy, pss = { Debug.getPss().toInt() })
+                        val current = measure(false)
+                        check(!KotobaNative.polishReady(Engine.handle))
+                        val previous = measure(true)
+                        check(KotobaNative.polishReady(Engine.handle))
+                        current to previous
                     } finally {
                         Engine.utterances.release()
                     }
                 }
                 done.countDown()
             }
-            check(done.await(150, TimeUnit.SECONDS))
-            val metrics = checkNotNull(outcome).getOrThrow()
-            result.putString("metrics", metrics.summary())
-            check(metrics.words == 18 && metrics.errors == 0 && metrics.rawErrors == 0)
-            check(!metrics.falseSpeech && metrics.partials > 0)
+            check(done.await(240, TimeUnit.SECONDS))
+            val (metrics, previous) = checkNotNull(outcome).getOrThrow()
+            result.putString("format", metrics.summary())
+            result.putString("beta1_cleanup", previous.summary())
+            check(metrics.errors == 0 && metrics.worsened == 0)
+            for (run in listOf(metrics, previous)) {
+                check(run.words == 54 && run.rawErrors == 0)
+                check(!run.falseSpeech && run.partials > 0 && run.biggestQueue <= 20)
+            }
+            check(app.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_DENIED)
             runOnMainSync { setup.finish() }
             result.putString("result", "KOTOBA_PASS")
             finish(Activity.RESULT_OK, result)
