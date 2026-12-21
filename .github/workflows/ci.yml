@@ -38,6 +38,11 @@ jobs:
       KOTLIN_VERSION: "2.0.21"
     steps:
       - uses: actions/checkout@v4
+      # Kotlin 2.0 cannot parse the version string of the runner's default JDK
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
       - name: Kotlin compiler
         run: |
           curl -fsSL -o kotlinc.zip "https://github.com/JetBrains/kotlin/releases/download/v${KOTLIN_VERSION}/kotlin-compiler-${KOTLIN_VERSION}.zip"
