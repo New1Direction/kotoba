@@ -1,5 +1,5 @@
-//! C ABI for desktop hosts (Groundleap on macOS loads `libkotoba_core.dylib`
-//! with dlopen). Mirrors the JNI layer: every entry point catches panics and
+//! C ABI for desktop hosts (a macOS app loads `libkotoba_core.dylib` with
+//! dlopen). Mirrors the JNI layer: every entry point catches panics and
 //! reports errors through an optional `err_out` string the caller frees with
 //! `kotoba_string_free`. The handle is not thread-safe: callers serialize.
 

@@ -4,6 +4,7 @@ version = "0.1.0"
 edition = "2021"
 description = "Offline dictation engine (Moonshine via ONNX Runtime) with JNI bindings for the Kotoba IME"
 license = "MIT"
+repository = "https://github.com/New1Direction/kotoba"
 publish = false
 
 [lib]
