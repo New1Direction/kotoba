@@ -1,0 +1,60 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  rust:
+    # The tests that need no models: dictionary, text pass, Harper polish and
+    # the FFI guards. Recognition tests need scripts/fetch.sh and run locally.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: cargo-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
+      - name: Text pass and FFI tests
+        run: |
+          cargo test --locked --release -p kotoba-core --lib -- \
+            dict:: refine:: polish:: jni_api:: text_pass
+
+  kotlin:
+    # Host checks only (no Android SDK): utterance ownership and field modes.
+    runs-on: ubuntu-latest
+    env:
+      KOTLIN_VERSION: "2.0.21"
+    steps:
+      - uses: actions/checkout@v4
+      # Kotlin 2.0 cannot parse the version string of the runner's default JDK
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - name: Kotlin compiler
+        run: |
+          curl -fsSL -o kotlinc.zip "https://github.com/JetBrains/kotlin/releases/download/v${KOTLIN_VERSION}/kotlin-compiler-${KOTLIN_VERSION}.zip"
+          unzip -q kotlinc.zip -d "$RUNNER_TEMP"
+          echo "$RUNNER_TEMP/kotlinc/bin" >> "$GITHUB_PATH"
+      - name: Host checks
+        run: |
+          src=android/app/src
+          out="$(mktemp -d)"
+          kotlinc "$src/main/java/com/kotoba/ime/DictationGate.kt" \
+            "$src/main/java/com/kotoba/ime/WritingMode.kt" \
+            "$src/test/java/com/kotoba/ime/DictationGateTest.kt" \
+            "$src/test/java/com/kotoba/ime/WritingModeTest.kt" -d "$out"
+          kotlin -classpath "$out" com.kotoba.ime.DictationGateTestKt
+          kotlin -classpath "$out" com.kotoba.ime.WritingModeTestKt

@@ -5,6 +5,11 @@ Offline hold-to-talk dictation keyboard for Android. All speech logic is Rust
 on ONNX Runtime, Silero VAD, AGC, JNI. Kotlin is only the `InputMethodService`
 shell, audio capture, and a setup screen.
 
+Status: a personal build for one tablet. It works there. There is no
+release APK and no store listing; you build it yourself. The app asks for the
+microphone and nothing else: it has no internet permission, and the models
+are packaged inside the APK.
+
 After the recogniser, a rules-only [text pass](#text-pass) cleans the result:
 personal dictionary, "um" removal, spoken commands, Harper grammar, and
 field-aware endings. No second model, so it fits the 2 GB tablet.
@@ -222,3 +227,8 @@ No false fixes on the six benchmark sentences (all left unchanged).
   The keyboard displays a recording indicator and writes raw audio to
   `last.wav` in that folder. Remove the flag before the next utterance
   to disable saving. Delete `last.wav` separately to remove the local audio.
+
+## License
+
+MIT, see [LICENSE](LICENSE). The vendored transcribe-rs, the models and the
+other dependencies keep their own licenses: see [THIRD_PARTY.md](THIRD_PARTY.md).
