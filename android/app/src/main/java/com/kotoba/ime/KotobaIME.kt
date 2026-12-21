@@ -6,64 +6,122 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Color
 import android.inputmethodservice.InputMethodService
-import android.text.InputType
+import android.os.Handler
+import android.os.SystemClock
 import android.view.HapticFeedbackConstants
 import android.view.MotionEvent
 import android.view.View
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputConnection
 import android.view.inputmethod.InputMethodManager
+import android.widget.Button
 import android.widget.ImageButton
+import android.widget.ScrollView
 import android.widget.TextView
 
-/** Kotlin shell only: UI + audio plumbing. All recognition lives in Rust. */
+/** All view state belongs to one input view on the main thread. */
 class KotobaIME : InputMethodService() {
+    private lateinit var panel: View
     private lateinit var status: TextView
     private lateinit var mic: ImageButton
+    private lateinit var transcript: TextView
+    private val main by lazy { Handler(mainLooper) }
     private var active: Dictation? = null
     private var composing: InputConnection? = null
-    private var held = false
-    /** Exactly what the last dictation typed, so it can be taken back. */
+    private var recording = false
+    private var tap = false
+    private var tapSession = false
+    private var review = false
+    private var deadline = 0L
+    private var debugRecording = false
     private var lastCommit: String? = null
+    private data class Pending(
+        val owner: InputConnection, val result: Transcript, val before: String, val selection: String,
+    )
+    private var pending: Pending? = null
+    private var original = false
 
     override fun onCreate() {
         super.onCreate()
-        Engine.load(this) { err -> if (err != null) onStatus { setError(it, err) } }
+        loadModel()
+    }
+
+    private fun loadModel() {
+        Engine.load(this) { err ->
+            main.post {
+                if (::panel.isInitialized && active == null && pending == null) {
+                    if (err == null) idle() else message(err, true)
+                }
+            }
+        }
     }
 
     @SuppressLint("ClickableViewAccessibility", "InflateParams")
     override fun onCreateInputView(): View {
-        val v = layoutInflater.inflate(R.layout.ime, null)
-        status = v.findViewById(R.id.status)
-        mic = v.findViewById(R.id.mic)
-        val switchKb = v.findViewById<ImageButton>(R.id.switch_kb)
-        val undo = v.findViewById<ImageButton>(R.id.undo)
-
-        mic.setOnTouchListener { b, e ->
-            when (e.actionMasked) {
-                MotionEvent.ACTION_DOWN -> { b.isPressed = true; startTalking(); true }
-                MotionEvent.ACTION_UP -> { b.isPressed = false; stopTalking(); true }
-                MotionEvent.ACTION_CANCEL -> { b.isPressed = false; discard(); idle(); true }
-                else -> true
+        discard()
+        panel = layoutInflater.inflate(R.layout.ime, null)
+        status = panel.findViewById(R.id.status)
+        mic = panel.findViewById(R.id.mic)
+        transcript = panel.findViewById(R.id.transcript)
+        // TalkBack's click always works as a start/stop pair, even in hold mode.
+        mic.setOnClickListener {
+            if (recording) stopTalking() else if (active == null) startTalking(true)
+        }
+        mic.setOnTouchListener { button, event ->
+            if (tap) return@setOnTouchListener false
+            when (event.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    button.isPressed = true
+                    if (active == null) startTalking(false)
+                }
+                MotionEvent.ACTION_UP -> { button.isPressed = false; stopTalking() }
+                MotionEvent.ACTION_CANCEL -> { button.isPressed = false; cancel() }
+            }
+            true
+        }
+        panel.findViewById<View>(R.id.gesture).setOnClickListener {
+            Engine.setTap(this, !tap)
+            idle()
+        }
+        panel.findViewById<View>(R.id.review).setOnClickListener {
+            Engine.setReview(this, !review)
+            idle()
+        }
+        panel.findViewById<View>(R.id.settings).setOnClickListener { openSetup() }
+        panel.findViewById<View>(R.id.switch_kb).apply {
+            setOnClickListener { cancel(); if (!switchToPreviousInputMethod()) picker() }
+            setOnLongClickListener { cancel(); picker(); true }
+        }
+        panel.findViewById<View>(R.id.undo).setOnClickListener {
+            val removed = currentInputConnection?.let { undoLast(it) } ?: false
+            message(if (removed) "Removed last dictation" else "Nothing to undo")
+        }
+        panel.findViewById<View>(R.id.cancel).setOnClickListener { cancel() }
+        panel.findViewById<View>(R.id.reject).setOnClickListener { cancel() }
+        panel.findViewById<View>(R.id.original).setOnClickListener {
+            original = !original
+            displayReview()
+        }
+        panel.findViewById<View>(R.id.accept).setOnClickListener {
+            val p = pending ?: return@setOnClickListener
+            val edit = p.result.choice(original)
+            discard()
+            idle()
+            if (p.owner !== currentInputConnection || context(p.owner) != p.before ||
+                p.owner.getSelectedText(0)?.toString().orEmpty() != p.selection) {
+                message("Text field changed. Dictate again.", true)
+            } else {
+                insert(p.owner, edit, p.before, false)
             }
         }
-        switchKb.setOnClickListener {
-            if (!switchToPreviousInputMethod()) picker()
-        }
-        switchKb.setOnLongClickListener { picker(); true }
-        undo.setOnClickListener {
-            discard()
-            val removed = currentInputConnection?.let { undoLast(it) } ?: false
-            status.setTextColor(GREY)
-            status.text = if (removed) "removed last dictation" else "nothing to undo"
-        }
-        return v
+        idle()
+        return panel
     }
 
     override fun onStartInputView(info: EditorInfo?, restarting: Boolean) {
         discard()
         super.onStartInputView(info, restarting)
-        if (Engine.loadedModel != Engine.wantedModel(this)) Engine.load(this)
+        if (Engine.loadedModel != Engine.wantedModel(this)) loadModel()
         idle()
     }
 
@@ -74,179 +132,255 @@ class KotobaIME : InputMethodService() {
 
     override fun onStartInput(info: EditorInfo?, restarting: Boolean) {
         discard()
+        lastCommit = null
         super.onStartInput(info, restarting)
     }
 
     override fun onFinishInput() {
         discard()
-        lastCommit = null // the field is gone; never delete text in another one
+        lastCommit = null
         super.onFinishInput()
     }
 
-    /**
-     * Take back the last dictation, but only if it is still the text right
-     * before the cursor. If the user typed, moved or edited since, do nothing.
-     */
-    private fun undoLast(connection: InputConnection): Boolean {
-        val last = lastCommit ?: return false
-        lastCommit = null
-        val before = connection.getTextBeforeCursor(last.length, 0)?.toString()
-        return before == last && connection.deleteSurroundingText(last.length, 0)
+    override fun onWindowHidden() {
+        discard()
+        super.onWindowHidden()
     }
 
     override fun onDestroy() {
         discard()
+        main.removeCallbacksAndMessages(null)
         super.onDestroy()
     }
 
+    private fun context(c: InputConnection) = c.getTextBeforeCursor(200, 0)?.toString() ?: ""
+
+    private fun undoLast(c: InputConnection): Boolean {
+        val last = lastCommit ?: return false
+        lastCommit = null
+        if (!c.getSelectedText(0).isNullOrEmpty()) return false
+        return c.getTextBeforeCursor(last.length, 0)?.toString() == last &&
+            c.deleteSurroundingText(last.length, 0)
+    }
+
     private fun discard() {
+        main.removeCallbacks(tick)
         active?.cancel()
         active = null
-        held = false
-        // Clear only our own composing span and only on its original target.
+        recording = false
+        pending = null
+        original = false
+        if (::panel.isInitialized) {
+            transcript.text = ""
+            status.text = ""
+            mic.isActivated = false
+            mic.isPressed = false
+        }
         val previous = composing
         composing = null
         if (previous != null && previous === currentInputConnection) previous.setComposingText("", 1)
     }
 
-    private fun startTalking() {
+    private fun cancel() {
         discard()
+        idle()
+        message("Cancelled")
+    }
+
+    private val tick = object : Runnable {
+        override fun run() {
+            if (!recording) return
+            val seconds = (deadline - SystemClock.elapsedRealtime() + 999) / 1000
+            if (seconds <= 0) { stopTalking(); return }
+            val hint = if (tapSession) "Tap to stop" else "Release to finish"
+            val label = if (debugRecording) "Recording to last.wav" else "Listening"
+            message("$label · $hint · ${seconds}s")
+            main.postDelayed(this, 1000)
+        }
+    }
+
+    private fun startTalking(handsFree: Boolean) {
         val connection = currentInputConnection ?: return
         val info = currentInputEditorInfo ?: return
         val type = info.inputType
-        val variation = type and (InputType.TYPE_MASK_CLASS or InputType.TYPE_MASK_VARIATION)
-        if (variation == (InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD) ||
-            variation == (InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD) ||
-            variation == (InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_WEB_PASSWORD) ||
-            variation == (InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_VARIATION_PASSWORD)) {
-            setError(status, "dictation unavailable in password fields")
+        if (WritingMode.isPassword(type)) {
+            message("Dictation unavailable in password fields", true)
             return
         }
         if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
-            setError(status, "microphone permission needed — opening setup")
-            startActivity(Intent(this, SetupActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+            message("Allow the microphone in setup", true)
+            openSetup()
+            return
+        }
+        if (Engine.loadedModel != Engine.wantedModel(this)) {
+            message("Preparing speech recognition…")
+            if (!Engine.loading) loadModel()
             return
         }
         val session = Engine.utterances.begin()
         if (session == null) {
-            status.setTextColor(GREY)
-            status.text = if (Engine.loading) "loading model…" else "model not loaded"
-            if (!Engine.loading) Engine.load(this) { err -> if (err != null) setError(status, err) }
+            message("Preparing speech recognition…")
+            if (!Engine.loading) loadModel()
             return
         }
         mic.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
-        status.setTextColor(Color.WHITE)
-        // decide spacing before any composing text exists
-        val before = connection.getTextBeforeCursor(200, 0)?.toString() ?: ""
-        val sep = if (before.isEmpty() || before.last().isWhitespace()) "" else " "
-        // debug: `adb shell touch <ext files>/debug` makes each capture land in last.wav
-        val ext = getExternalFilesDir(null)
-        val dbg = ext?.takeIf { java.io.File(it, "debug").exists() }?.let { java.io.File(it, "last.wav") }
-        status.text = if (dbg == null) "listening…" else "debug recording to last.wav…"
-        // what the text pass may do in this field
-        val commands = Engine.commandsEnabled(this)
-        val mode = if (Engine.fieldAware(this)) WritingMode.pick(type, info.imeOptions, info.packageName)
-            else WritingMode.MINIMAL
-        val flags = (if (Engine.polishEnabled(this)) KotobaNative.POLISH else 0) or
-            (if (Engine.fillersEnabled(this)) KotobaNative.FILLERS else 0) or
-            (if (commands) KotobaNative.COMMANDS else 0) or
-            (if (commands && WritingMode.multiLine(type)) KotobaNative.NEWLINES else 0) or
-            (mode shl KotobaNative.MODE_SHIFT)
+        val before = context(connection)
+        // Replacing a selection with composing text would lose it on cancel.
+        val selection = connection.getSelectedText(0)?.toString().orEmpty()
+        val shouldReview = review || selection.isNotEmpty()
+        val dbg = (if (BuildConfig.LOCAL_TOOLS) getExternalFilesDir(null) else null)?.takeIf { java.io.File(it, "debug").exists() }
+            ?.let { java.io.File(it, "last.wav") }
+        debugRecording = dbg != null
+        tapSession = handsFree
+        val limit = CaptureLimit.seconds(handsFree)
         lateinit var d: Dictation
         fun accepts() = active === d && connection === currentInputConnection
         d = Dictation(
             session = session,
             debugWav = dbg,
             before = before,
-            refineFlags = flags,
+            refineFlags = Engine.refineFlags(this, type, info.imeOptions, info.packageName),
+            maxSeconds = limit,
+            onLimit = { if (accepts()) stopTalking() },
             onPartial = { p ->
-                if (held && accepts()) {
-                    if (connection.setComposingText(sep + p, 1)) composing = connection
-                    status.text = if (dbg == null) p else "recording · $p"
+                if (recording && accepts()) {
+                    if (shouldReview) {
+                        transcript.text = p
+                        panel.findViewById<ScrollView>(R.id.preview).fullScroll(View.FOCUS_DOWN)
+                    } else {
+                        val preview = Transcript.Edit(p, false).insertion(before.lastOrNull())
+                        if (connection.setComposingText(preview, 1)) composing = connection
+                    }
                 }
             },
-            onFinal = { result, stats, heard ->
-                if (accepts() && !held) {
+            onFinal = { result ->
+                if (accepts() && !recording) {
                     val hadPreview = composing === connection
                     composing = null
                     discard()
-                    // "scratch that" with nothing before it: take back the last dictation
-                    val undo = result.startsWith(KotobaNative.UNDO)
-                    val text = if (undo) result.substring(1) else result
-                    var removed = false
-                    if (undo) {
-                        if (hadPreview) connection.setComposingText("", 1)
-                        removed = undoLast(connection)
-                    }
-                    if (text.isNotEmpty()) {
-                        // a line break needs no space in front of it; after an undo the
-                        // text before the cursor changed, so look again
-                        val lead = when {
-                            text.startsWith("\n") -> ""
-                            undo -> connection.getTextBeforeCursor(1, 0)?.toString()
-                                .let { if (it.isNullOrEmpty() || it.last().isWhitespace()) "" else " " }
-                            else -> sep
-                        }
-                        connection.commitText(lead + text, 1)
-                        lastCommit = lead + text
-                    } else if (hadPreview && !undo) connection.setComposingText("", 1)
-                    status.setTextColor(GREY)
-                    status.text = when {
-                        text.isNotEmpty() -> stats
-                        removed -> "removed last dictation"
-                        undo -> "nothing to undo"
-                        heard -> "nothing to type"
-                        else -> "didn't catch that"
+                    idle()
+                    if (shouldReview && result.raw.isNotEmpty()) {
+                        pending = Pending(connection, result, before, selection)
+                        displayReview()
+                    } else {
+                        insert(connection, result.choice(false), before, hadPreview)
+                        if (result.raw.isEmpty()) message("Didn't catch that. Try again.")
                     }
                 }
             },
-            onError = { e ->
+            onError = { error ->
                 if (accepts()) {
                     discard()
-                    setError(status, e)
+                    idle()
+                    message(error, true)
                 }
             },
         )
-        held = true
+        recording = true
         active = d
+        mic.isActivated = true
+        mic.contentDescription = "Stop dictation"
+        show(R.id.options, false)
+        show(R.id.undo, false)
+        show(R.id.cancel, true)
+        show(R.id.preview, shouldReview)
+        deadline = SystemClock.elapsedRealtime() + limit * 1000L
+        tick.run()
         d.start()
     }
 
     private fun stopTalking() {
-        val d = active ?: return
-        if (!held) return
-        // Keep this exact owner until its final result or replacement.
-        held = false
-        d.release()
-        status.text = "…"
+        if (!recording) return
+        recording = false
+        main.removeCallbacks(tick)
+        active?.release()
+        mic.isActivated = false
+        mic.isEnabled = false
+        message("Finishing…")
+    }
+
+    private fun displayReview() {
+        val result = pending?.result ?: return
+        val edit = result.choice(original)
+        show(R.id.options, false)
+        show(R.id.controls, false)
+        show(R.id.preview, true)
+        show(R.id.actions, true)
+        message(if (original) "Original speech" else "Review before inserting")
+        transcript.text = edit.preview()
+        panel.findViewById<ScrollView>(R.id.preview).scrollTo(0, 0)
+        panel.findViewById<Button>(R.id.original).apply {
+            visibility = if (result.cleaned == result.raw && !result.undo) View.GONE else View.VISIBLE
+            text = if (original) "See cleaned" else "See original"
+        }
+        panel.findViewById<Button>(R.id.accept).apply {
+            text = when {
+                !edit.undo -> "Insert"
+                edit.text.isEmpty() -> "Remove"
+                else -> "Replace"
+            }
+            isEnabled = edit.undo || edit.text.isNotEmpty()
+            alpha = if (isEnabled) 1f else 0.45f
+        }
+    }
+
+    private fun insert(c: InputConnection, edit: Transcript.Edit, before: String, preview: Boolean) {
+        if (preview && (edit.undo || edit.text.isEmpty())) c.setComposingText("", 1)
+        val removed = edit.undo && undoLast(c)
+        if (edit.text.isEmpty()) {
+            message(when {
+                removed -> "Removed last dictation"
+                edit.undo -> "Nothing to undo"
+                else -> "Nothing to insert"
+            })
+            return
+        }
+        val text = edit.insertion((if (removed) context(c) else before).lastOrNull())
+        if (c.commitText(text, 1)) {
+            lastCommit = text
+            message("Inserted · Tap the arrow to undo")
+        } else {
+            lastCommit = null
+            if (preview) c.setComposingText("", 1)
+            message("This field declined the text", true)
+        }
+    }
+
+    private fun openSetup() {
+        startActivity(Intent(this, SetupActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
     }
 
     private fun picker() {
         (getSystemService(INPUT_METHOD_SERVICE) as InputMethodManager).showInputMethodPicker()
     }
 
+    private fun show(id: Int, visible: Boolean) {
+        panel.findViewById<View>(id).visibility = if (visible) View.VISIBLE else View.GONE
+    }
+
     private fun idle() {
-        if (!::status.isInitialized) return
-        status.setTextColor(GREY)
-        status.text = when {
-            Engine.handle != 0L -> "Hold to talk · ${Engine.loadedModel}"
-            Engine.loading -> "loading model…"
-            else -> "Hold to talk"
+        if (!::panel.isInitialized) return
+        tap = Engine.tapEnabled(this)
+        review = Engine.reviewEnabled(this)
+        show(R.id.options, true)
+        show(R.id.controls, true)
+        show(R.id.undo, true)
+        show(R.id.preview, false)
+        show(R.id.actions, false)
+        show(R.id.cancel, false)
+        panel.findViewById<Button>(R.id.gesture).text = if (tap) "Tap mode" else "Hold mode"
+        panel.findViewById<Button>(R.id.review).apply {
+            text = if (review) "Review on" else "Review off"
+            setTextColor(if (review) Color.parseColor("#FBBF24") else Color.WHITE)
         }
+        mic.isEnabled = true
+        val action = if (tap) "Tap to talk" else "Hold to talk"
+        mic.contentDescription = action
+        message(if (Engine.loading && Engine.handle == 0L) "Preparing speech recognition…" else action)
     }
 
-    private fun setError(v: TextView, msg: String) {
-        v.setTextColor(RED)
-        v.text = msg
-    }
-
-    /** Run [f] on the main thread once the view exists. */
-    private fun onStatus(f: (TextView) -> Unit) {
-        android.os.Handler(mainLooper).post { if (::status.isInitialized) f(status) }
-    }
-
-    companion object {
-        private val GREY = Color.parseColor("#9CA3AF")
-        private val RED = Color.parseColor("#F87171")
+    private fun message(text: String, error: Boolean = false) {
+        status.setTextColor(if (error) Color.parseColor("#FCA5A5") else Color.parseColor("#CBD5E1"))
+        status.text = text
     }
 }

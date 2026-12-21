@@ -45,6 +45,12 @@ internal object WritingMode {
         VARIATION_EMAIL_SUBJECT, VARIATION_PERSON_NAME,
     )
 
+    /** All Android text and numeric password variations, ignoring input flags. */
+    fun isPassword(type: Int) = when (type and (TYPE_MASK_CLASS or TYPE_MASK_VARIATION)) {
+        0x81, 0x91, 0xe1, 0x12 -> true
+        else -> false
+    }
+
     /** True if the field takes line breaks (so "new line" may type one). */
     fun multiLine(inputType: Int): Boolean =
         inputType and TYPE_MASK_CLASS == TYPE_CLASS_TEXT &&

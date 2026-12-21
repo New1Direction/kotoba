@@ -3,7 +3,7 @@
     android:settingsActivity="com.kotoba.ime.SetupActivity"
     android:supportsSwitchingToNextInputMethod="true">
     <subtype
-        android:label="English (voice)"
+        android:label="@string/english_voice"
         android:imeSubtypeLocale="en_US"
         android:imeSubtypeMode="keyboard" />
 </input-method>

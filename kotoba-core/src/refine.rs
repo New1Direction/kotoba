@@ -8,8 +8,8 @@
 //! 3. "scratch that" drops the sentence before it. With no sentence before
 //!    it, it asks the host to remove the previous dictation.
 //! 4. Harper polish: grammar and casing (see `polish`).
-//! 5. "new line" and "new paragraph".
-//! 6. Field mode: no final period in search boxes and chat apps.
+//! 5. Field mode: no final period in search boxes and chat apps.
+//! 6. Line breaks, bullets and explicit punctuation.
 //!
 //! Spoken commands only fire where they cannot be ordinary speech: as a
 //! clause of their own ("…done. New line. Next…") or as the last words of the
@@ -26,6 +26,8 @@ pub const FLAG_COMMANDS: u32 = 1 << 1;
 pub const FLAG_FILLERS: u32 = 1 << 2;
 /// "new line" / "new paragraph". Leave off for single-line fields.
 pub const FLAG_NEWLINES: u32 = 1 << 3;
+/// Explicit "insert comma" etc. and (with NEWLINES) "new bullet".
+pub const FLAG_FORMAT: u32 = 1 << 4;
 /// The mode sits in bits 8..16 of the flags word.
 pub const MODE_SHIFT: u32 = 8;
 pub const MODE_MINIMAL: u32 = 0;
@@ -49,6 +51,7 @@ pub struct Options {
     pub polish: bool,
     pub commands: bool,
     pub newlines: bool,
+    pub format: bool,
     pub fillers: bool,
     pub mode: Mode,
 }
@@ -60,6 +63,7 @@ impl Options {
         Self {
             polish: flags & FLAG_POLISH != 0,
             commands: flags & FLAG_COMMANDS != 0,
+            format: flags & FLAG_FORMAT != 0,
             newlines: flags & FLAG_NEWLINES != 0,
             fillers: flags & FLAG_FILLERS != 0,
             mode: match (flags >> MODE_SHIFT) & 0xff {
@@ -105,11 +109,12 @@ pub fn refine(
             text = dict.recase(&text);
         }
     }
-    if opts.commands && opts.newlines {
-        text = newlines(&text);
-    }
     if opts.mode != Mode::Minimal {
         text = drop_final_period(&text);
+    }
+    // Do this last so an explicit period survives chat mode.
+    if opts.commands && (opts.newlines || opts.format) {
+        text = format_commands(&text, opts, before_cursor);
     }
     Refined { text: text.trim_matches(' ').to_string(), undo_previous }
 }
@@ -352,7 +357,16 @@ fn after_determiner(out: &[char]) -> bool {
     DETERMINERS.contains(&word.as_str())
 }
 
-fn newlines(text: &str) -> String {
+const MARKS: &[(&str, char)] = &[
+    ("insert comma", ','),
+    ("insert period", '.'),
+    ("insert question mark", '?'),
+    ("insert exclamation mark", '!'),
+    ("insert colon", ':'),
+    ("insert semicolon", ';'),
+];
+
+fn format_commands(text: &str, opts: &Options, before: &str) -> String {
     let chars: Vec<char> = text.chars().collect();
     let low: Vec<char> = chars.iter().map(|c| lower(*c)).collect();
     let n = chars.len();
@@ -360,7 +374,49 @@ fn newlines(text: &str) -> String {
     let mut capitalise = false;
     let mut i = 0;
     'scan: while i < n {
-        for (phrase, br) in BREAKS {
+        if opts.format && clause_start(&out) {
+            // Require a complete command clause. Ordinary words like "period"
+            // or "insert comma after the name" stay literal.
+            for &(phrase, mark) in MARKS {
+                if let Some(next) = phrase_at(&low, i, phrase).and_then(|e| clause_end(&chars, e)) {
+                    while matches!(out.last(), Some(' ' | ',' | ';' | ':')) {
+                        out.pop();
+                    }
+                    // Replace the recogniser's automatic punctuation, never
+                    // edit previously committed text or an ellipsis.
+                    if out.last().is_some_and(|c| is_terminal(*c))
+                        && !out.ends_with(&['.', '.'])
+                    {
+                        out.pop();
+                    }
+                    out.push(mark);
+                    if next < n {
+                        out.push(' ');
+                    }
+                    capitalise = is_terminal(mark);
+                    i = next;
+                    continue 'scan;
+                }
+            }
+            if opts.newlines {
+                if let Some(next) = phrase_at(&low, i, "new bullet").and_then(|e| clause_end(&chars, e)) {
+                    while matches!(out.last(), Some(' ' | ',' | ';' | ':')) {
+                        out.pop();
+                    }
+                    if out.last().copied().or_else(|| before.chars().last()).is_some_and(|c| c != '\n') {
+                        out.push('\n');
+                    }
+                    out.push('•');
+                    if next < n {
+                        out.push(' ');
+                    }
+                    capitalise = true;
+                    i = next;
+                    continue 'scan;
+                }
+            }
+        }
+        for (phrase, br) in if opts.newlines { BREAKS } else { &[] } {
             let Some(next) = phrase_at(&low, i, phrase).and_then(|e| clause_end(&chars, e)) else {
                 continue;
             };
@@ -414,6 +470,37 @@ mod tests {
         let r = run(raw, flags);
         assert!(!r.undo_previous, "unexpected undo for {raw:?}");
         r.text
+    }
+
+    #[test]
+    fn explicit_formatting_and_literal_speech() {
+        let fmt = FLAG_COMMANDS | FLAG_FORMAT;
+        assert_eq!(text("Wait. Insert comma. please.", fmt), "Wait, please.");
+        assert_eq!(text("Ready. Insert question mark. go.", fmt), "Ready? Go.");
+        assert_eq!(text("INSERT EXCLAMATION MARK!", fmt), "!");
+        assert_eq!(text("Insert semicolon", fmt), ";");
+        assert_eq!(text("Hello, insert colon.", fmt), "Hello:");
+        assert_eq!(text("Done. Insert period.", fmt | (MODE_CASUAL << MODE_SHIFT)), "Done.");
+        for raw in ["What is a period?", "Please insert comma after the first word.",
+                    "Insert comma after the first word.", "A new bullet.", "New bullet. Milk."] {
+            assert_eq!(text(raw, fmt), raw);
+        }
+        assert_eq!(text("Insert comma.", FLAG_COMMANDS), "Insert comma.");
+        assert_eq!(text("Insert comma.", FLAG_FORMAT), "Insert comma.");
+    }
+
+    #[test]
+    fn bullet_list_respects_the_editor() {
+        let flags = FLAG_COMMANDS | FLAG_FORMAT | FLAG_NEWLINES;
+        assert_eq!(text("New bullet. milk. New bullet. eggs.", flags), "• Milk.\n• Eggs.");
+        assert_eq!(text("Try a new bullet.", flags), "Try a new bullet.");
+        assert_eq!(text("New bullet point.", flags), "New bullet point.");
+        for (before, want) in [("Things", "\n• One"), ("Things\n", "• One"), ("", "• One")] {
+            let out = refine("New bullet. one", before, &Options::from_flags(flags),
+                             &Dictionary::default(), None);
+            assert_eq!(out.text, want);
+            assert!(!out.undo_previous);
+        }
     }
 
     #[test]

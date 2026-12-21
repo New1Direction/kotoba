@@ -431,6 +431,10 @@ mod tests {
         static ONCE: std::sync::Once = std::sync::Once::new();
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
         ONCE.call_once(|| {
+            if let Some(path) = std::env::var_os("ORT_DYLIB_PATH") {
+                assert!(kotoba_set_ort_dylib(c(Path::new(&path)).as_ptr(), ptr::null_mut()));
+                return;
+            }
             let ort = std::fs::read_dir(root.join("third_party"))
                 .expect("third_party/ missing: run scripts/fetch.sh")
                 .filter_map(|e| e.ok())

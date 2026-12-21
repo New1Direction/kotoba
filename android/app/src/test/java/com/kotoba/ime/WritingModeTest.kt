@@ -7,6 +7,12 @@ fun main() {
     val go = 2; val search = 3; val send = 4; val done = 6
     fun pick(type: Int, ime: Int = 0, pkg: String? = "com.example") = WritingMode.pick(type, ime, pkg)
 
+    for (password in listOf(0x81, 0x91, 0xe1, 0x12)) {
+        check(WritingMode.isPassword(password))
+        check(WritingMode.isPassword(password or 0x80000 or multi))
+    }
+    for (normal in listOf(text, 0x2, 0x3, 0x11, 0x21, 0xd1)) check(!WritingMode.isPassword(normal))
+
     // plain note field: untouched
     check(pick(text or multi) == WritingMode.MINIMAL)
     check(pick(text, done) == WritingMode.MINIMAL)

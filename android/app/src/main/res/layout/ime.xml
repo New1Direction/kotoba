@@ -1,58 +1,53 @@
 <?xml version="1.0" encoding="utf-8"?>
 <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
-    android:layout_width="match_parent"
-    android:layout_height="wrap_content"
-    android:orientation="vertical"
-    android:background="#FF111827"
-    android:paddingTop="10dp"
-    android:paddingBottom="14dp">
+    android:layout_width="match_parent" android:layout_height="wrap_content"
+    android:orientation="vertical" android:background="#FF111827"
+    android:paddingStart="8dp" android:paddingEnd="8dp" android:paddingBottom="6dp">
 
-    <TextView
-        android:id="@+id/status"
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:gravity="center"
-        android:maxLines="2"
-        android:ellipsize="start"
-        android:paddingStart="16dp"
-        android:paddingEnd="16dp"
-        android:textColor="#FF9CA3AF"
-        android:textSize="15sp"
-        android:text="Hold to talk" />
+    <LinearLayout android:id="@+id/options" android:layout_width="match_parent"
+        android:layout_height="wrap_content" android:orientation="horizontal">
+        <Button android:id="@+id/gesture" style="@style/BarButton" android:text="@string/hold" />
+        <Button android:id="@+id/review" style="@style/BarButton" android:text="@string/review_off" />
+        <Button android:id="@+id/settings" style="@style/BarButton" android:text="@string/settings" />
+    </LinearLayout>
 
-    <FrameLayout
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:layout_marginTop="8dp">
+    <TextView android:id="@+id/status" android:layout_width="match_parent"
+        android:layout_height="wrap_content" android:minHeight="36dp" android:gravity="center"
+        android:maxLines="2" android:ellipsize="start" android:textColor="#FFCBD5E1"
+        android:textSize="15sp" android:text="@string/hold_to_talk" />
 
-        <ImageButton
-            android:id="@+id/mic"
-            android:layout_width="132dp"
-            android:layout_height="132dp"
-            android:layout_gravity="center"
-            android:background="@drawable/mic_bg"
-            android:contentDescription="Hold to talk"
-            android:scaleType="center"
-            android:src="@drawable/ic_mic" />
+    <ScrollView android:id="@+id/preview" android:layout_width="match_parent"
+        android:layout_height="92dp" android:visibility="gone" android:fillViewport="true">
+        <TextView android:id="@+id/transcript" android:layout_width="match_parent"
+            android:layout_height="wrap_content" android:padding="8dp" android:textSize="17sp"
+            android:textColor="#FFFFFFFF" android:background="#FF1F2937"
+            android:saveEnabled="false" android:importantForAutofill="no" />
+    </ScrollView>
 
-        <ImageButton
-            android:id="@+id/switch_kb"
-            android:layout_width="52dp"
-            android:layout_height="44dp"
-            android:layout_gravity="start|bottom"
-            android:layout_marginStart="16dp"
-            android:background="@drawable/small_bg"
-            android:contentDescription="Switch keyboard"
-            android:src="@drawable/ic_keyboard" />
+    <LinearLayout android:id="@+id/actions" android:layout_width="match_parent"
+        android:layout_height="wrap_content" android:orientation="horizontal" android:visibility="gone">
+        <Button android:id="@+id/reject" style="@style/BarButton" android:text="@string/discard" />
+        <Button android:id="@+id/original" style="@style/BarButton" android:text="@string/original" />
+        <Button android:id="@+id/accept" style="@style/BarButton" android:text="@string/insert"
+            android:textColor="#FFFBBF24" />
+    </LinearLayout>
 
-        <ImageButton
-            android:id="@+id/undo"
-            android:layout_width="52dp"
-            android:layout_height="44dp"
-            android:layout_gravity="end|bottom"
-            android:layout_marginEnd="16dp"
-            android:background="@drawable/small_bg"
-            android:contentDescription="Remove last dictation"
-            android:src="@drawable/ic_undo" />
+    <FrameLayout android:id="@+id/controls" android:layout_width="match_parent"
+        android:layout_height="wrap_content" android:layout_marginTop="4dp">
+        <ImageButton android:id="@+id/mic" android:layout_width="96dp"
+            android:layout_height="96dp" android:layout_gravity="center"
+            android:background="@drawable/mic_bg" android:contentDescription="@string/hold_to_talk"
+            android:scaleType="center" android:src="@drawable/ic_mic" />
+        <ImageButton android:id="@+id/switch_kb" android:layout_width="52dp"
+            android:layout_height="48dp" android:layout_gravity="start|center_vertical"
+            android:layout_marginStart="8dp" android:background="@drawable/small_bg"
+            android:contentDescription="@string/switch_keyboard" android:src="@drawable/ic_keyboard" />
+        <ImageButton android:id="@+id/undo" android:layout_width="52dp"
+            android:layout_height="48dp" android:layout_gravity="end|center_vertical"
+            android:layout_marginEnd="8dp" android:background="@drawable/small_bg"
+            android:contentDescription="@string/remove_last" android:src="@drawable/ic_undo" />
+        <Button android:id="@+id/cancel" style="@style/BarButton"
+            android:layout_width="76dp" android:layout_gravity="end|center_vertical"
+            android:background="@drawable/small_bg" android:text="@string/cancel" android:visibility="gone" />
     </FrameLayout>
 </LinearLayout>

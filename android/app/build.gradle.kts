@@ -6,6 +6,8 @@ plugins {
 // Models are copied from ../../models (see scripts/fetch.sh) into generated
 // assets; only the files the app actually loads are packaged.
 val modelsRoot = rootProject.file("../models")
+val targetAbis = (System.getenv("ABI") ?: "armeabi-v7a,arm64-v8a").split(",")
+require(targetAbis.isNotEmpty() && targetAbis.all { it in setOf("armeabi-v7a", "arm64-v8a") })
 val genAssets = layout.buildDirectory.dir("generated/kotobaAssets")
 val syncModels by tasks.registering(Sync::class) {
     from(modelsRoot) {
@@ -23,29 +25,41 @@ android {
     namespace = "com.kotoba.ime"
     compileSdk = 34
 
+    buildFeatures { buildConfig = true }
+
     defaultConfig {
         applicationId = "com.kotoba.ime"
         minSdk = 29
         targetSdk = 34
-        versionCode = 1
-        versionName = "0.1.0"
-        ndk { abiFilters += listOf("armeabi-v7a") }
+        versionCode = 2
+        versionName = "0.2.0"
+        ndk { abiFilters += targetAbis }
+        resValue("string", "app_name", "Kotoba")
+        resValue("string", "ime_name", "Kotoba voice")
+        buildConfigField("boolean", "LOCAL_TOOLS", "false")
     }
 
     buildTypes {
         release {
             isMinifyEnabled = false
-            // personal sideload build: sign with the local debug key
+            // A production release is unsigned until signed by the owner.
+        }
+        create("personal") {
+            initWith(getByName("release"))
+            signingConfig = signingConfigs.getByName("debug")
+            buildConfigField("boolean", "LOCAL_TOOLS", "true")
+        }
+        create("beta") {
+            initWith(getByName("release"))
+            applicationIdSuffix = ".beta"
+            versionNameSuffix = "-beta1"
+            resValue("string", "app_name", "Kotoba Beta")
+            resValue("string", "ime_name", "Kotoba Beta voice")
             signingConfig = signingConfigs.getByName("debug")
         }
     }
 
     sourceSets["main"].assets.srcDir(genAssets)
-
-    androidResources {
-        // copy models straight out of the APK without inflating
-        noCompress += listOf("onnx", "ort", "json", "bin")
-    }
 
     packaging {
         // extract .so files to nativeLibraryDir so ORT_DYLIB_PATH can point at
@@ -60,4 +74,9 @@ android {
     kotlinOptions { jvmTarget = "17" }
 }
 
-tasks.named("preBuild") { dependsOn(syncModels) }
+val notices = tasks.register<Sync>("syncNotices") {
+    from(rootProject.file("../LICENSE"), rootProject.file("../THIRD_PARTY.md"))
+    from(rootProject.file("../vendor/transcribe-rs/LICENSE")) { rename { "transcribe-rs-LICENSE" } }
+    into(genAssets.map { it.dir("notices") })
+}
+tasks.named("preBuild") { dependsOn(syncModels, notices) }

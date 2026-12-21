@@ -3,8 +3,8 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-ORT_VER="${ORT_VER:-1.32.0}"
-ABI="${ABI:-armeabi-v7a}"
+ORT_VER=1.32.0
+ABI="${ABI:-armeabi-v7a,arm64-v8a}"
 M=models
 mkdir -p "$M" third_party
 
@@ -25,8 +25,9 @@ get $HF/onnx/encoder_model_int8.onnx          $M/moonshine-tiny/encoder_model.in
 get $HF/onnx/decoder_model_merged_int8.onnx   $M/moonshine-tiny/decoder_model_merged.int8.onnx
 
 # --- Moonshine tiny streaming (en) ---
-if [ ! -d $M/moonshine-tiny-streaming-en ]; then
-  get https://blob.handy.computer/moonshine-tiny-streaming-en.tar.gz third_party/mts.tar.gz
+get https://blob.handy.computer/moonshine-tiny-streaming-en.tar.gz third_party/mts.tar.gz
+scripts/verify-assets.sh third_party/mts.tar.gz
+if [ ! -s "$M/moonshine-tiny-streaming-en/tokenizer.bin" ]; then
   tar -xzf third_party/mts.tar.gz -C $M
 fi
 
@@ -38,7 +39,7 @@ D=$M/moonshine-tiny-streaming-en-f32
 mkdir -p $D
 for f in adapter cross_kv decoder_kv encoder frontend; do get $OFF/$f.ort $D/$f.ort; done
 get $OFF/streaming_config.json $D/streaming_config.json
-cp -n $M/moonshine-tiny-streaming-en/tokenizer.bin $D/ 2>/dev/null || true
+cp $M/moonshine-tiny-streaming-en/tokenizer.bin $D/
 
 # --- Silero VAD v4 (h/c LSTM interface used by transcribe-rs) ---
 get https://blob.handy.computer/silero_vad_v4.onnx $M/silero_vad_v4.onnx
@@ -46,8 +47,13 @@ get https://blob.handy.computer/silero_vad_v4.onnx $M/silero_vad_v4.onnx
 # --- ONNX Runtime for Android: extract jni/<abi>/libonnxruntime.so from the AAR ---
 AAR=third_party/onnxruntime-android-$ORT_VER.aar
 get https://repo1.maven.org/maven2/com/microsoft/onnxruntime/onnxruntime-android/$ORT_VER/onnxruntime-android-$ORT_VER.aar "$AAR"
-mkdir -p android/app/src/main/jniLibs/$ABI
-unzip -o -j -q "$AAR" "jni/$ABI/libonnxruntime.so" -d android/app/src/main/jniLibs/$ABI/
+scripts/verify-assets.sh
+IFS=, read -ra abis <<< "$ABI"
+for abi in "${abis[@]}"; do
+  case "$abi" in arm64-v8a|armeabi-v7a) ;; *) echo "Unsupported ABI $abi" >&2; exit 1 ;; esac
+  mkdir -p "android/app/src/main/jniLibs/$abi"
+  unzip -o -j -q "$AAR" "jni/$abi/libonnxruntime.so" -d "android/app/src/main/jniLibs/$abi/"
+done
 
 # --- ONNX Runtime for the host (macOS arm64) for `cargo test` ---
 # 1.24.1, not $ORT_VER: the 1.32 macOS build auto-selects the CoreML EP, which
@@ -59,4 +65,4 @@ if [ "$(uname -s)" = Darwin ] && [ ! -d third_party/onnxruntime-osx-arm64-$HOST_
 fi
 
 echo "done."
-du -sh $M/* android/app/src/main/jniLibs/$ABI/* 2>/dev/null
+du -sh $M/* android/app/src/main/jniLibs/*/*.so 2>/dev/null

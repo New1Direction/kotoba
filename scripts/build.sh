@@ -1,20 +1,40 @@
 #!/usr/bin/env bash
-# Build kotoba-core for the tablet ABI, then the APK. Usage: scripts/build.sh [--install]
+# Personal preserves the original app ID. Beta installs separately.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-export ANDROID_HOME="${ANDROID_HOME:-/opt/homebrew/share/android-commandlinetools}"
+export ANDROID_HOME="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/opt/homebrew/share/android-commandlinetools}}"
 export ANDROID_NDK_HOME="${ANDROID_NDK_HOME:-$ANDROID_HOME/ndk/26.3.11579264}"
-export JAVA_HOME="${KOTOBA_JAVA_HOME:-/opt/homebrew/opt/openjdk@17}"  # Gradle 8.11/AGP 8.7 need JDK 17
-ABI="${ABI:-armeabi-v7a}"
+export JAVA_HOME="${KOTOBA_JAVA_HOME:-${JAVA_HOME:-/opt/homebrew/opt/openjdk@17}}"
+export ABI="${ABI:-armeabi-v7a,arm64-v8a}"
+variant=personal
+package=com.kotoba.ime
+task=assemblePersonal
+install=false
+for arg in "$@"; do
+  case "$arg" in
+    --beta) variant=beta; package=com.kotoba.ime.beta; task=assembleBeta ;;
+    --install) install=true ;;
+    *) echo "Usage: scripts/build.sh [--beta] [--install]" >&2; exit 2 ;;
+  esac
+done
 
-[ -f android/app/src/main/jniLibs/$ABI/libonnxruntime.so ] || scripts/fetch.sh
-cargo ndk -t "$ABI" -P 29 -o android/app/src/main/jniLibs build --release -p kotoba-core
-(cd android && ./gradlew --no-daemon -q assembleRelease)
-APK=android/app/build/outputs/apk/release/app-release.apk
-ls -lh "$APK"
-if [ "${1:-}" = "--install" ]; then
-  adb install -r "$APK"
-  adb shell pm grant com.kotoba.ime android.permission.RECORD_AUDIO
-  adb shell ime enable com.kotoba.ime/.KotobaIME
-  adb shell ime set com.kotoba.ime/.KotobaIME
+scripts/fetch.sh
+IFS=, read -ra abis <<< "$ABI"
+targets=()
+for abi in "${abis[@]}"; do targets+=(-t "$abi"); done
+# NDK 26 needs explicit alignment for 16 KiB Android arm64 devices.
+export CARGO_TARGET_AARCH64_LINUX_ANDROID_RUSTFLAGS="${CARGO_TARGET_AARCH64_LINUX_ANDROID_RUSTFLAGS:-} -C link-arg=-Wl,-z,max-page-size=16384"
+cargo ndk "${targets[@]}" -P 29 -o android/app/src/main/jniLibs build --locked --release -p kotoba-core
+(cd android && ./gradlew --no-daemon -q ":app:$task")
+apk=android/app/build/outputs/apk/$variant/app-$variant.apk
+scripts/check-apk.sh "$apk" "$package"
+if $install; then
+  adb install -r "$apk"
+  if [[ "$variant" = personal ]]; then
+    adb shell pm grant "$package" android.permission.RECORD_AUDIO
+    adb shell ime enable "$package/com.kotoba.ime.KotobaIME"
+    adb shell ime set "$package/com.kotoba.ime.KotobaIME"
+  else
+    adb shell am start -n "$package/com.kotoba.ime.SetupActivity"
+  fi
 fi

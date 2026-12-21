@@ -1,20 +1,40 @@
 # Kotoba
 
-Offline hold-to-talk dictation keyboard for Android. All speech logic is Rust
-(`kotoba-core`): Moonshine via [transcribe-rs](https://github.com/cjpais/transcribe-rs)
-on ONNX Runtime, Silero VAD, AGC, JNI. Kotlin is only the `InputMethodService`
-shell, audio capture, and a setup screen.
+An offline English voice keyboard for Android 10 and later. Hold the mic to
+dictate or use Tap mode to start and stop. Moonshine Tiny runs on the device.
+The keyboard requests microphone access only. Its models are bundled in the
+APK, and it has no internet permission.
 
-Status: a personal build for one tablet. It works there. There is no
-release APK and no store listing; you build it yourself. The app asks for the
-microphone and nothing else: it has no internet permission, and the models
-are packaged inside the APK.
+**0.2.0 beta 1** targets 32-bit ARM and ARM64. The original ZTE K87CA
+(Android 10, 4 × Cortex-A53 at 1.3 GHz, 2 GB RAM) remains the reference device.
+This beta is for testing. There is no store listing. See the
+[beta checklist](docs/BETA.md) for what still needs hardware verification.
 
-After the recogniser, a rules-only [text pass](#text-pass) cleans the result:
-personal dictionary, "um" removal, spoken commands, Harper grammar, and
-field-aware endings. No second model, so it fits the 2 GB tablet.
+## Start dictating
 
-Target: ZTE K87CA, Android 10, **armeabi-v7a** (4× Cortex-A53 @ 1.3 GHz, 2 GB RAM).
+1. Install the beta APK and open **Kotoba Beta**. Allow microphone access.
+2. Enable **Kotoba Beta voice** in Android keyboard settings, return to the app
+   and choose it. The keyboard icon beside the mic switches back.
+3. Tap the practice field. Hold the mic, say a sentence and release. In **Tap
+   mode**, tap once to start and again to finish. Cancel discards the recording.
+   The timer stops capture after 30 seconds in Tap mode or 60 seconds in Hold
+   mode. Use shorter phrases on slow devices.
+4. Turn **Review** on to keep previews inside the keyboard. Compare the cleaned
+   version with the original speech transcript, then insert or discard. The
+   original bypasses cleanup and undo commands. Selecting text also turns on
+   review for that dictation. The review is cleared on a field change.
+5. Say “New bullet. Buy milk. New bullet. Call Sam.” in a multiline field.
+   Pause before and after each command. For punctuation try “Ready. Insert
+   question mark.” See the [command list](#text-pass).
+
+The keyboard keeps no history. With Review off, the receiving app sees live
+composing text. An app can keep text it has already received. Turn on Review
+before dictating sensitive material. The dictionary stays in private app files unless you export it. Android password fields disable dictation.
+
+The Kotlin input method handles recording, review and editor integration.
+The Rust engine uses Moonshine via [transcribe-rs](https://github.com/cjpais/transcribe-rs)
+on ONNX Runtime, Silero speech detection, automatic gain control and a
+[local text pass](#text-pass).
 
 ## Layout
 
@@ -32,19 +52,36 @@ kotoba-core/        Rust cdylib (libkotoba_core.so) + host tests
 vendor/transcribe-rs  transcribe-rs 0.3.12 + local patches (see PATCHES.md)
 android/            Gradle project (AGP 8.7, minSdk 29, no AndroidX)
 scripts/fetch.sh    models + ONNX Runtime (AAR -> jniLibs, macOS dylib for tests)
-scripts/build.sh    cargo-ndk + gradle; --install also enables the IME
+scripts/build.sh    cargo-ndk + Gradle, APK verification and optional install
 ```
 
 ## Build
 
+Use JDK 17, Android SDK platform and build-tools 34, NDK 26.3.11579264,
+Rust (tested with 1.92), cargo-ndk, curl, tar, unzip, shasum and Python 3.
+Set `JAVA_HOME` and `ANDROID_HOME`. Override `ANDROID_NDK_HOME` if necessary.
+The first build downloads shared model files and runtimes. The model exports
+and Android runtime are checked against [assets.sha256](scripts/assets.sha256).
+
 ```bash
-scripts/fetch.sh                       # ~350 MB: models, ORT 1.32 AAR, host ORT 1.24.1
-cargo test --release -p kotoba-core    # host tests on WAV fixtures
-scripts/build.sh --install             # APK -> tablet, grant mic, ime enable + set
+rustup target add armv7-linux-androideabi aarch64-linux-android
+cargo install cargo-ndk --locked
+scripts/build.sh --beta
+# android/app/build/outputs/apk/beta/app-beta.apk
 ```
 
-Needs: rustup target `armv7-linux-androideabi`, `cargo-ndk`, Android SDK
-(platform 34, build-tools 34), NDK 26.3, JDK 17.
+- `scripts/build.sh --beta --install` installs a **separate** test package
+  (`com.kotoba.ime.beta`) and launches setup. It never sets the default IME.
+- `scripts/build.sh --install` retains the original personal workflow, including
+  the microphone grant and setting the IME. This package is `com.kotoba.ime`.
+  It enables the [developer tools](#debugging).
+- Set `ABI=arm64-v8a` or `ABI=armeabi-v7a` for a single architecture.
+  Both are included by default. Only the selected model is extracted on first
+  use. Model switching may require additional free space.
+- Personal and beta packages use the local debug signing key. They are for
+  private testing. Upgrades require the same key. A different key requires
+  uninstalling the previous test package, which clears its dictionary.
+  Production `assembleRelease` is unsigned. Keep release keys outside Git.
 
 ONNX Runtime is loaded at runtime (`ort` `load-dynamic`): the app passes
 `nativeLibraryDir/libonnxruntime.so` and Rust sets `ORT_DYLIB_PATH` before the
@@ -71,19 +108,10 @@ An overrun discards the utterance and asks the user to repeat it. Finger
 cancellation, editor changes and model replacement invalidate older callbacks.
 Android password input variations disable dictation.
 
-The standalone host checks for editor and model replacement, and for
-picking the field mode, need a local Kotlin compiler and JVM.
-
-```bash
-src=android/app/src
-out=$(mktemp -d)
-kotlinc "$src/main/java/com/kotoba/ime/DictationGate.kt" \
-  "$src/main/java/com/kotoba/ime/WritingMode.kt" \
-  "$src/test/java/com/kotoba/ime/DictationGateTest.kt" \
-  "$src/test/java/com/kotoba/ime/WritingModeTest.kt" -d "$out"
-kotlin -classpath "$out" com.kotoba.ime.DictationGateTestKt
-kotlin -classpath "$out" com.kotoba.ime.WritingModeTestKt
-```
+Run `scripts/test-kotlin.sh` with Kotlin 2.0.21 and JDK 17 for host checks
+covering input ownership, field and password rules, transcript review,
+capture limits, whitespace and dictionary imports. Run `scripts/check-apk.sh PATH_TO_BETA_APK`
+for a standalone package check. The build runs it automatically.
 
 ## macOS streaming
 
@@ -120,6 +148,8 @@ count. This change is local to macOS.
 
 ## Results on the tablet (2026-11-15)
 
+These are historical measurements from before the beta.
+
 Six TTS sentences (2.2–3.3 s), replayed in real time on-device
 (`adb shell am start -n com.kotoba.ime/.SetupActivity --ez bench true --es threads 1,2`).
 Latency = finger-up → final text.
@@ -151,8 +181,8 @@ What mattered on this CPU:
 
 ## Text pass
 
-Runs once on the final transcript, in this order. Each step has a switch on
-the setup screen. Tests: `cargo test --release -p kotoba-core --lib -- dict:: refine::`
+Runs once on the final transcript, in this order. The spoken commands
+switch controls undo, line breaks, bullets and punctuation. Tests: `cargo test --release -p kotoba-core --lib -- dict:: refine::`
 (no models needed).
 
 | step | example | notes |
@@ -161,11 +191,15 @@ the setup screen. Tests: `cargo test --release -p kotoba-core --lib -- dict:: re
 | dictionary | "black well" → "Blackwell" | your word list, see below |
 | "scratch that" | "Send it to John. Scratch that. Send it to Mary." → "Send it to Mary." | said alone, it removes the previous dictation |
 | Harper | "an test" → "a test" | see [Grammar polish](#grammar-polish-harper) |
-| "new line", "new paragraph" | "Hi John. New line. How are you?" → two lines | multi-line fields only |
 | field mode | "Best pizza near me." → "Best pizza near me" | no final period in search boxes, address bars, name and subject fields, and chat apps |
+| "new line", "new paragraph" | "Hi John. New line. How are you?" → two lines | multi-line fields only |
+| "new bullet" | "New bullet. milk." → "• Milk." | multi-line fields only |
+| "insert question mark" | "Ready. Insert question mark." → "Ready?" | also comma, period, colon, semicolon and exclamation mark |
 
-Spoken commands only fire where they cannot be ordinary speech: as a clause
-of their own, or as the last words of the utterance. "Start a new line of
+
+Formatting commands require a separate clause. "Scratch that" and line
+breaks may also appear at the end of an utterance. Pause between commands.
+The recogniser can miss a clause boundary. Review lets you use the original. "Start a new line of
 products" and "scratch that itch" stay text.
 
 **Dictionary.** Setup screen → Dictionary. One entry per line:
@@ -179,6 +213,11 @@ Kotoba                      term: always spelled and cased like this
 It is stored in the app's private files (`dictionary.txt`), at most 2,000
 entries. Matching is on word boundaries, the longest entry wins, and the
 output of one entry is never fed to another.
+
+**Backup.** Export saved dictionary writes a plain UTF-8 file to the
+location you select. Import opens a preview in the editor after confirmation.
+Tap Save dictionary to apply it. Limits are 2 MiB, 2,000 entries and 200
+characters per entry. Protect exported files if they include names or private terms.
 
 **Undo.** The key at the bottom right removes the last dictation. It only
 deletes when that text is still right before the cursor.
@@ -216,6 +255,10 @@ Cost on the tablet:
 No false fixes on the six benchmark sentences (all left unchanged).
 
 ## Debugging
+
+Raw WAV capture and the ADB benchmark are restricted to the personal build.
+Beta and unsigned production builds ignore both triggers. For benchmark
+details see [the beta checklist](docs/BETA.md).
 
 - `adb logcat -s kotoba` reports model and timing information including
   `audio`, `infer_after_release`, `polish` (now the whole text pass) and

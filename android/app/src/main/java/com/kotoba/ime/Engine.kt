@@ -58,6 +58,22 @@ object Engine {
 
     private fun prefs(ctx: Context) = ctx.getSharedPreferences("kotoba", Context.MODE_PRIVATE)
 
+    fun tapEnabled(ctx: Context) = prefs(ctx).getBoolean("tap", false)
+    fun setTap(ctx: Context, on: Boolean) = prefs(ctx).edit().putBoolean("tap", on).apply()
+    fun reviewEnabled(ctx: Context) = prefs(ctx).getBoolean("review", false)
+    fun setReview(ctx: Context, on: Boolean) = prefs(ctx).edit().putBoolean("review", on).apply()
+
+    /** Shared by the keyboard and on-device benchmark. */
+    fun refineFlags(ctx: Context, type: Int, ime: Int, pkg: String?): Int {
+        val commands = commandsEnabled(ctx)
+        val mode = if (fieldAware(ctx)) WritingMode.pick(type, ime, pkg) else WritingMode.MINIMAL
+        return (if (polishEnabled(ctx)) KotobaNative.POLISH else 0) or
+            (if (fillersEnabled(ctx)) KotobaNative.FILLERS else 0) or
+            (if (commands) KotobaNative.COMMANDS or KotobaNative.FORMAT else 0) or
+            (if (commands && WritingMode.multiLine(type)) KotobaNative.NEWLINES else 0) or
+            (mode shl KotobaNative.MODE_SHIFT)
+    }
+
     /** Drop "um" / "uh". */
     fun fillersEnabled(ctx: Context) = prefs(ctx).getBoolean("fillers", true)
     fun setFillersEnabled(ctx: Context, on: Boolean) = prefs(ctx).edit().putBoolean("fillers", on).apply()
@@ -80,21 +96,31 @@ object Engine {
     fun setDictionary(ctx: Context, text: String, done: ((Int) -> Unit)? = null) {
         val app = ctx.applicationContext
         run {
-            val saved = runCatching { dictionaryFile(app).writeText(text) }.isSuccess
-            val n = if (handle != 0L) KotobaNative.setDictionary(handle, text) else 0
-            done?.invoke(if (saved) n else -1)
+            val saved = runCatching {
+                val target = dictionaryFile(app)
+                val temp = File(app.filesDir, "dictionary.tmp")
+                temp.writeText(text)
+                check(temp.renameTo(target))
+            }.isSuccess
+            val n = when {
+                !saved -> -1
+                handle == 0L -> 0
+                else -> KotobaNative.setDictionary(handle, text)
+            }
+            done?.invoke(n)
         }
     }
 
     fun modelsDir(ctx: Context) = File(ctx.filesDir, "models")
 
     /**
-     * Copy assets/models/... to filesDir/models/... once per app version.
+     * Extract only the requested model plus the shared VAD. The alternate
+     * model stays in the APK until the user selects it.
      * Returns the number of bytes copied (0 when already up to date).
      */
-    fun ensureModels(ctx: Context, progress: ((String) -> Unit)? = null): Long {
+    private fun ensureModels(ctx: Context, model: String): Long {
         val root = modelsDir(ctx)
-        val stamp = File(root, ".version")
+        val stamp = File(root, ".$model.version")
         val info = ctx.packageManager.getPackageInfo(ctx.packageName, 0)
         val version = "${info.longVersionCode}-${info.lastUpdateTime}"
         if (stamp.exists() && stamp.readText() == version) return 0
@@ -104,13 +130,19 @@ object Engine {
             if (children.isEmpty()) {
                 val out = File(ctx.filesDir, path)
                 out.parentFile?.mkdirs()
-                progress?.invoke(path.removePrefix("models/"))
-                ctx.assets.open(path).use { input ->
-                    out.outputStream().use { copied += input.copyTo(it, 1 shl 20) }
+                val temp = File(out.parentFile, ".${out.name}.part")
+                try {
+                    ctx.assets.open(path).use { input ->
+                        temp.outputStream().use { copied += input.copyTo(it, 1 shl 20) }
+                    }
+                    if (!temp.renameTo(out)) throw java.io.IOException("Could not install $path")
+                } finally {
+                    temp.delete()
                 }
             } else children.forEach { copy("$path/$it") }
         }
-        copy("models")
+        copy("models/$model")
+        copy("models/silero_vad_v4.onnx")
         // drop model dirs from older builds that are no longer shipped
         val shipped = ctx.assets.list("models")?.toSet() ?: emptySet()
         root.listFiles()?.filter { it.isDirectory && it.name !in shipped }?.forEach {
@@ -143,7 +175,7 @@ object Engine {
             }
             loading = true
             try {
-                ensureModels(app)
+                ensureModels(app, want)
                 utterances.setModel(0L, false)
                 if (handle != 0L) { KotobaNative.free(handle); handle = 0L; loadedModel = null }
                 val ortLib = File(app.applicationInfo.nativeLibraryDir, "libonnxruntime.so").path
@@ -156,6 +188,8 @@ object Engine {
                     acc,
                 )
                 if (h == 0L) {
+                    // A retry re-extracts this model if local files were lost or damaged.
+                    File(modelsDir(app), ".$want.version").delete()
                     done?.invoke(KotobaNative.lastError())
                 } else {
                     handle = h
@@ -170,6 +204,12 @@ object Engine {
                     Log.i(TAG, "loaded $want (streaming=$streaming, $acc x$nThreads) in ${(System.nanoTime() - t0) / 1_000_000} ms")
                     done?.invoke(null)
                 }
+            } catch (e: java.io.IOException) {
+                Log.w(TAG, "Could not prepare bundled models", e)
+                done?.invoke("Check available storage, then retry setup.")
+            } catch (e: LinkageError) {
+                Log.w(TAG, "Could not load native engine", e)
+                done?.invoke("Speech engine unavailable. Reinstall the matching APK.")
             } finally {
                 loading = false
             }

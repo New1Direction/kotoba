@@ -2,9 +2,12 @@ package com.kotoba.ime
 
 import android.Manifest
 import android.app.Activity
+import android.app.AlertDialog
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Color
+import android.net.Uri
+import android.text.InputType
 import android.os.Bundle
 import android.os.SystemClock
 import android.provider.Settings
@@ -36,6 +39,17 @@ class SetupActivity : Activity() {
     private lateinit var modelRow: TextView
     private lateinit var imeRow: TextView
     private lateinit var log: TextView
+    private lateinit var grant: Button
+    private lateinit var enable: Button
+    private lateinit var choose: Button
+    private lateinit var retry: Button
+    private var blocked = false
+    private lateinit var words: EditText
+    private lateinit var wordsRow: TextView
+    private companion object {
+        const val OPEN_WORDS = 10
+        const val SAVE_WORDS = 11
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -52,23 +66,48 @@ class SetupActivity : Activity() {
             text = s; isAllCaps = false; setOnClickListener { f() }
         }.also { col.addView(it) }
 
-        text("Kotoba", 28f, Color.parseColor("#F59E0B"))
-        text("Offline voice keyboard. Speech stays on this tablet.", 15f, Color.parseColor("#9CA3AF"))
+        val accent = Color.parseColor("#FBBF24")
+        val muted = Color.parseColor("#CBD5E1")
+        text(getString(R.string.app_name), 30f, accent)
+        text("English dictation · Offline · v${BuildConfig.VERSION_NAME}", 15f, muted)
+        text("Speech stays on this device. The app you dictate into receives the text.", 15f, muted)
+        modelRow = text("Preparing speech recognition…")
+        retry = button("Retry speech setup") { loadModel() }
+        retry.visibility = View.GONE
         permRow = text("")
-        button("Grant microphone") { requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), 1) }
-        modelRow = text("")
+        grant = button("Allow microphone") {
+            if (blocked) {
+                startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName")))
+            } else requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), 1)
+        }
         imeRow = text("")
-        button("Enable Kotoba in keyboard settings") { startActivity(Intent(Settings.ACTION_INPUT_METHOD_SETTINGS)) }
-        button("Switch keyboard…") { (getSystemService(INPUT_METHOD_SERVICE) as InputMethodManager).showInputMethodPicker() }
-
-        text("Model", 18f)
+        enable = button("Enable in Android settings") { startActivity(Intent(Settings.ACTION_INPUT_METHOD_SETTINGS)) }
+        choose = button("Choose voice keyboard") {
+            (getSystemService(INPUT_METHOD_SERVICE) as InputMethodManager).showInputMethodPicker()
+        }
+        text("Try it here", 20f, accent)
+        text("Hold the mic or switch to Tap mode. Turn on Review to compare the original and cleaned text before inserting.", 15f, muted)
+        col.addView(EditText(this).apply {
+            hint = "Tap here, then use the mic"
+            setHintTextColor(muted)
+            setTextColor(Color.WHITE)
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE
+            minLines = 3
+            gravity = Gravity.TOP
+            isSaveEnabled = false
+            importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_NO
+        })
+        text("Voice commands", 20f, accent)
+        text("Pause on each side of a command. Try “New bullet. Buy milk. New bullet. Call Sam.”", 15f, muted)
+        text("Say “insert” followed by comma, period, question mark, exclamation mark, colon or semicolon. Say “scratch that” to take back the last sentence.", 15f, muted)
+        text("Recognition", 20f, accent)
         val group = RadioGroup(this)
         Engine.MODELS.forEachIndexed { i, m ->
             group.addView(RadioButton(this).apply {
                 id = 100 + i
                 text = when (m) {
-                    Engine.STREAMING -> "$m (live partials)"
-                    else -> "$m (transcribe on release)"
+                    Engine.STREAMING -> "Live preview while speaking"
+                    else -> "Transcribe after I finish"
                 }
                 setTextColor(Color.WHITE)
                 isChecked = Engine.wantedModel(this@SetupActivity) == m
@@ -81,7 +120,7 @@ class SetupActivity : Activity() {
         col.addView(group)
 
         col.addView(android.widget.CheckBox(this).apply {
-            text = "Fix grammar & casing offline (Harper)"
+            setText(R.string.grammar)
             setTextColor(Color.WHITE)
             isChecked = Engine.polishEnabled(this@SetupActivity)
             setOnCheckedChangeListener { _, on -> Engine.setPolishEnabled(this@SetupActivity, on) }
@@ -95,16 +134,17 @@ class SetupActivity : Activity() {
                 setOnCheckedChangeListener { _, v -> set(v) }
             })
         toggle("Drop \"um\" and \"uh\"", Engine.fillersEnabled(this)) { Engine.setFillersEnabled(this, it) }
-        toggle("Spoken commands: \"new line\", \"new paragraph\", \"scratch that\"",
+        toggle("Spoken commands, punctuation and lists",
             Engine.commandsEnabled(this)) { Engine.setCommandsEnabled(this, it) }
         toggle("No final period in search boxes and chat apps",
             Engine.fieldAware(this)) { Engine.setFieldAware(this, it) }
 
-        text("Dictionary", 18f)
+        text("Personal dictionary", 20f, accent)
         text("One entry per line. \"black well => Blackwell\" replaces words. " +
             "A single line like \"Kotoba\" fixes spelling and capitals.", 13f, Color.parseColor("#9CA3AF"))
-        val words = EditText(this).apply {
+        words = EditText(this).apply {
             setText(Engine.dictionaryText(this@SetupActivity))
+            importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_NO
             hint = "black well => Blackwell"
             setHintTextColor(Color.GRAY); setTextColor(Color.WHITE)
             typeface = android.graphics.Typeface.MONOSPACE
@@ -115,9 +155,15 @@ class SetupActivity : Activity() {
             minLines = 4; gravity = Gravity.TOP
         }
         col.addView(words)
-        lateinit var wordsRow: TextView
         button("Save dictionary") {
-            Engine.setDictionary(this, words.text.toString()) { n ->
+            val value = words.text.toString()
+            try {
+                WordList.validate(value)
+            } catch (e: IllegalArgumentException) {
+                wordsRow.text = e.message
+                return@button
+            }
+            Engine.setDictionary(this, value) { n ->
                 runOnUiThread {
                     wordsRow.text = when {
                         n < 0 -> "✗ Could not save the dictionary"
@@ -129,16 +175,76 @@ class SetupActivity : Activity() {
         }
         wordsRow = text("", 13f, Color.parseColor("#9CA3AF"))
 
-        text("Try it here:", 18f)
-        col.addView(EditText(this).apply {
-            hint = "Tap here, then hold the mic"
-            setHintTextColor(Color.GRAY); setTextColor(Color.WHITE)
-            minLines = 4; gravity = Gravity.TOP
-        })
+        text("Import previews a local text file before saving. Export copies your saved words as plain text to the location you choose.", 14f, muted)
+        button("Import dictionary…") { chooseFile(OPEN_WORDS) }
+        button("Export saved dictionary…") {
+            if (Engine.dictionaryText(this).isBlank()) wordsRow.text = "Save some words first."
+            else chooseFile(SAVE_WORDS)
+        }
+        text("Privacy", 20f, accent)
+        text("No internet permission. Reviews are temporary. The dictionary stays in private app storage. To switch back, tap the keyboard icon beside the mic.", 15f, muted)
+        button("Open Android keyboard settings") { startActivity(Intent(Settings.ACTION_INPUT_METHOD_SETTINGS)) }
         log = text("", 13f, Color.parseColor("#9CA3AF"))
         setContentView(ScrollView(this).apply { addView(col) })
 
-        if (intent.getBooleanExtra("bench", false)) bench() else loadModel()
+        if (BuildConfig.LOCAL_TOOLS && intent.getBooleanExtra("bench", false)) bench() else loadModel()
+    }
+
+    private fun chooseFile(request: Int) {
+        val open = request == OPEN_WORDS
+        val action = if (open) Intent.ACTION_OPEN_DOCUMENT else Intent.ACTION_CREATE_DOCUMENT
+        try {
+            startActivityForResult(Intent(action).apply {
+                type = "text/plain"
+                addCategory(Intent.CATEGORY_OPENABLE)
+                putExtra(Intent.EXTRA_LOCAL_ONLY, true)
+                if (!open) putExtra(Intent.EXTRA_TITLE, "kotoba-dictionary.txt")
+            }, request)
+        } catch (_: android.content.ActivityNotFoundException) {
+            wordsRow.text = "No document picker available on this device."
+        }
+    }
+
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (resultCode != RESULT_OK || requestCode !in setOf(OPEN_WORDS, SAVE_WORDS)) return
+        val uri = data?.data ?: return
+        if (uri.scheme != "content") return
+        val resolver = applicationContext.contentResolver
+        if (requestCode == OPEN_WORDS) {
+            Thread({
+                val result = runCatching { checkNotNull(resolver.openInputStream(uri)).use(WordList::read) }
+                runOnUiThread {
+                    if (isFinishing || isDestroyed) return@runOnUiThread
+                    val imported = result.getOrElse {
+                        wordsRow.text = if (it is IllegalArgumentException) it.message
+                            else "Could not open dictionary. Choose a UTF-8 text file."
+                        return@runOnUiThread
+                    }
+                    AlertDialog.Builder(this)
+                        .setTitle("Import dictionary?")
+                        .setMessage("Replace the editor contents with this file? Your saved words stay unchanged until you tap Save dictionary.")
+                        .setNegativeButton("Cancel", null)
+                        .setPositiveButton("Preview") { _, _ ->
+                            words.setText(imported)
+                            wordsRow.text = "Preview only. Check your words and tap Save dictionary."
+                        }.show()
+                }
+            }, "kotoba-import").start()
+        } else {
+            val app = applicationContext
+            Thread({
+                val saved = runCatching {
+                    val value = Engine.dictionaryText(app)
+                    check(value.isNotBlank())
+                    checkNotNull(resolver.openOutputStream(uri, "wt")).use { it.write(value.toByteArray()) }
+                }.isSuccess
+                runOnUiThread {
+                    if (!isFinishing && !isDestroyed) wordsRow.text =
+                        if (saved) "Saved dictionary exported." else "Could not export the dictionary."
+                }
+            }, "kotoba-export").start()
+        }
     }
 
     override fun onResume() {
@@ -146,26 +252,47 @@ class SetupActivity : Activity() {
         refresh()
     }
 
-    override fun onRequestPermissionsResult(code: Int, perms: Array<out String>, res: IntArray) = refresh()
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (hasFocus && ::grant.isInitialized) refresh()
+    }
+
+    override fun onRequestPermissionsResult(code: Int, perms: Array<out String>, res: IntArray) {
+        super.onRequestPermissionsResult(code, perms, res)
+        if (code == 1 && res.firstOrNull() == PackageManager.PERMISSION_DENIED) {
+            blocked = !shouldShowRequestPermissionRationale(Manifest.permission.RECORD_AUDIO)
+        }
+        refresh()
+    }
 
     private fun refresh() {
         val mic = checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
-        permRow.text = if (mic) "✓ Microphone allowed" else "✗ Microphone not allowed"
+        if (mic) blocked = false
+        grant.visibility = if (mic) View.GONE else View.VISIBLE
+        grant.text = if (blocked) "Allow microphone in app settings" else "Allow microphone"
+        permRow.text = if (mic) "✓ Microphone allowed" else "1   Allow microphone access to dictate"
         val imm = getSystemService(INPUT_METHOD_SERVICE) as InputMethodManager
         val enabled = imm.enabledInputMethodList.any { it.packageName == packageName }
         val current = Settings.Secure.getString(contentResolver, Settings.Secure.DEFAULT_INPUT_METHOD) ?: ""
+        val selected = current.substringBefore('/') == packageName
+        val name = getString(R.string.ime_name)
+        enable.visibility = if (!enabled && mic) View.VISIBLE else View.GONE
+        choose.visibility = if (enabled && !selected && mic) View.VISIBLE else View.GONE
+        imeRow.visibility = if (mic) View.VISIBLE else View.GONE
         imeRow.text = when {
-            current.startsWith(packageName) -> "✓ Kotoba is the current keyboard"
-            enabled -> "• Kotoba enabled (not current)"
-            else -> "✗ Kotoba keyboard not enabled"
+            selected -> "✓ $name is the current keyboard"
+            enabled -> "3   Choose $name from the keyboard list"
+            else -> "2   Turn on $name in Android settings"
         }
     }
 
     private fun loadModel() {
-        modelRow.text = "… preparing ${Engine.wantedModel(this)}"
+        retry.visibility = View.GONE
+        modelRow.setText(R.string.preparing)
         Engine.load(this) { err ->
             runOnUiThread {
-                modelRow.text = err?.let { "✗ $it" } ?: "✓ Model ready: ${Engine.loadedModel}"
+                retry.visibility = if (err == null) View.GONE else View.VISIBLE
+                modelRow.text = err ?: "✓ Offline speech recognition ready"
             }
         }
     }
@@ -175,13 +302,15 @@ class SetupActivity : Activity() {
     private fun bench() {
         val dir = getExternalFilesDir("bench") ?: return
         val wavs = dir.listFiles { f -> f.name.endsWith(".wav") }?.sortedBy { it.name } ?: emptyList()
-        val threadList = (intent.getStringExtra("threads") ?: "4").split(',').mapNotNull { it.trim().toIntOrNull() }
-        val models = intent.getStringExtra("models")?.split(',') ?: Engine.MODELS
-        val accels = (intent.getStringExtra("accels") ?: "cpu").split(',')
+        val threadList = intent.getStringExtra("threads")?.split(',')?.mapNotNull { it.trim().toIntOrNull() }
+            ?.filter { it in 1..8 }?.distinct()
+        val models = intent.getStringExtra("models")?.split(',')?.intersect(Engine.MODELS.toSet()) ?: Engine.MODELS
+        val accels = (intent.getStringExtra("accels") ?: "cpu").split(',').filter { it in setOf("cpu", "xnnpack") }.distinct()
+        val flags = Engine.refineFlags(this, InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE, 0, packageName)
         fun line(s: String) { Log.i(Engine.TAG, "BENCH $s"); runOnUiThread { log.append(s + "\n") } }
         if (wavs.isEmpty()) { line("No WAV fixtures to benchmark"); return }
         line("${wavs.size} wavs, models=$models accels=$accels threads=$threadList")
-        for (model in models) for (acc in accels) for (n in threadList) {
+        for (model in models) for (acc in accels) for (n in threadList ?: listOf(Engine.defaultThreads(model))) {
             Engine.load(this, model, n, acc) { err -> if (err != null) line("$model load error: $err") }
             Engine.run {
                 val h = Engine.handle
@@ -200,11 +329,19 @@ class SetupActivity : Activity() {
                     if (w == wavs.first()) runOnce(h, pcm) // warm-up
                     val r = runOnce(h, pcm)
                     val tp = SystemClock.elapsedRealtime()
-                    val polished = KotobaNative.polish(h, r.text, "")
+                    if (KotobaNative.isError(r.text)) {
+                        line("Recognition failed on sample ${lat.size + 1}")
+                        return@run
+                    }
+                    val polished = if (r.text.isEmpty()) "" else KotobaNative.refine(h, r.text, "", flags)
+                    if (KotobaNative.isError(polished)) {
+                        line("Cleanup failed on sample ${lat.size + 1}")
+                        return@run
+                    }
                     val polishMs = SystemClock.elapsedRealtime() - tp
                     lat += r.latencyMs + polishMs
                     line("$model $acc t=$n sample=${lat.size} audio=${audioMs}ms " +
-                        "release_to_text=${r.latencyMs}ms polish=${polishMs}ms partials=${r.partials}")
+                        "release_to_text=${lat.last()}ms polish=${polishMs}ms partials=${r.partials}")
                     // Show the opt-in local fixture result without logging its text.
                     runOnUiThread {
                         log.append("${w.name} text=\"$polished\"" +
@@ -212,7 +349,9 @@ class SetupActivity : Activity() {
                     }
                 }
                 lat.sort()
-                line("$model $acc t=$n SUMMARY median=${lat[lat.size / 2]}ms max=${lat.last()}ms")
+                val median = (lat[(lat.size - 1) / 2] + lat[lat.size / 2]) / 2.0
+                val p95 = lat[(95 * lat.size - 1) / 100]
+                line("$model $acc t=$n SUMMARY count=${lat.size} median=${median}ms p95=${p95}ms max=${lat.last()}ms")
             }
         }
         Engine.run { line("done") }
@@ -234,20 +373,22 @@ class SetupActivity : Activity() {
             val text = KotobaNative.transcribe(h, pcm)
             return Run(SystemClock.elapsedRealtime() - t, 0, text)
         }
-        KotobaNative.streamBegin(h)
+        val begin = KotobaNative.streamBegin(h)
+        if (KotobaNative.isError(begin)) return Run(0, 0, begin)
         val t0 = SystemClock.elapsedRealtime()
         val nChunks = (pcm.size + Dictation.CHUNK - 1) / Dictation.CHUNK
         var sent = 0
         var partials = 0
         while (sent < nChunks) {
             val now = SystemClock.elapsedRealtime()
-            val due = minOf(nChunks, ((now - t0) / chunkMs).toInt() + 1) // chunks captured by now
+            val due = minOf(nChunks, ((now - t0) / chunkMs).toInt()) // chunks captured by now
             if (due <= sent) { SystemClock.sleep(t0 + sent * chunkMs + chunkMs - now); continue }
             val behind = due - sent > 1
             val from = sent * Dictation.CHUNK
             val to = minOf(pcm.size, due * Dictation.CHUNK)
             val p = KotobaNative.streamPush(h, pcm.copyOfRange(from, to), !behind)
-            if (p != null && !KotobaNative.isError(p)) partials++
+            if (p != null && KotobaNative.isError(p)) return Run(0, 0, p)
+            if (p != null) partials++
             sent = due
         }
         val release = t0 + nChunks * chunkMs

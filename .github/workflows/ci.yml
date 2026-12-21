@@ -48,13 +48,8 @@ jobs:
           curl -fsSL -o kotlinc.zip "https://github.com/JetBrains/kotlin/releases/download/v${KOTLIN_VERSION}/kotlin-compiler-${KOTLIN_VERSION}.zip"
           unzip -q kotlinc.zip -d "$RUNNER_TEMP"
           echo "$RUNNER_TEMP/kotlinc/bin" >> "$GITHUB_PATH"
-      - name: Host checks
-        run: |
-          src=android/app/src
-          out="$(mktemp -d)"
-          kotlinc "$src/main/java/com/kotoba/ime/DictationGate.kt" \
-            "$src/main/java/com/kotoba/ime/WritingMode.kt" \
-            "$src/test/java/com/kotoba/ime/DictationGateTest.kt" \
-            "$src/test/java/com/kotoba/ime/WritingModeTest.kt" -d "$out"
-          kotlin -classpath "$out" com.kotoba.ime.DictationGateTestKt
-          kotlin -classpath "$out" com.kotoba.ime.WritingModeTestKt
+      - name: Kotlin host checks
+        run: scripts/test-kotlin.sh
+      - name: Compile Android keyboard and check resources
+        working-directory: android
+        run: ./gradlew --no-daemon :app:compileBetaKotlin :app:lintBeta

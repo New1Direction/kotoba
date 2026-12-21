@@ -28,8 +28,9 @@ internal class Dictation(
     /** [KotobaNative.refine] flags for the field this utterance goes into. */
     private val refineFlags: Int,
     private val onPartial: (String) -> Unit,
-    /** [heard]: the recogniser produced words, even if [text] ended up empty. */
-    private val onFinal: (text: String, stats: String, heard: Boolean) -> Unit,
+    private val maxSeconds: Int,
+    private val onLimit: () -> Unit,
+    private val onFinal: (Transcript) -> Unit,
     private val onError: (String) -> Unit,
 ) {
     private val main = Handler(Looper.getMainLooper())
@@ -107,6 +108,10 @@ internal class Dictation(
                     if (!queue.offer(chunk)) { fail("recognition fell behind, please repeat"); return }
                     if (drainScheduled.compareAndSet(false, true)) Engine.run { drain() }
                 } else synchronized(batch) { batch.add(chunk) }
+                if (total >= RATE * maxSeconds) {
+                    release()
+                    post { if (current()) onLimit() }
+                }
             }
         } finally {
             try { rec.stop() } finally { rec.release() }
@@ -170,7 +175,7 @@ internal class Dictation(
             "infer_after_release=${t.getOrNull(3)}ms polish=${polishMs}ms release_to_text=${latency}ms"
         Log.i(Engine.TAG, "LATENCY $stats")
         post {
-            if (current() && !failed.get()) onFinal(polished, stats, text.isNotEmpty())
+            if (current() && !failed.get()) onFinal(Transcript.decode(text, polished))
             else onError("dictation was interrupted")
         }
     }

@@ -63,6 +63,7 @@ bool kotoba_stream_cancel(Kotoba *, uint64_t id, char **error);
 #define KOTOBA_REFINE_COMMANDS 0x02u /* "scratch that" */
 #define KOTOBA_REFINE_FILLERS  0x04u /* drop "um", "uh" */
 #define KOTOBA_REFINE_NEWLINES 0x08u /* "new line", "new paragraph"; needs COMMANDS */
+#define KOTOBA_REFINE_FORMAT   0x10u /* explicit marks, multiline bullets; needs COMMANDS */
 #define KOTOBA_REFINE_MODE_MINIMAL (0u << 8) /* leave the text as dictated */
 #define KOTOBA_REFINE_MODE_SEARCH  (1u << 8) /* search box: no final period */
 #define KOTOBA_REFINE_MODE_CASUAL  (2u << 8) /* chat: no final period */

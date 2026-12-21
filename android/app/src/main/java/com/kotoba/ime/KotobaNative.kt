@@ -16,6 +16,7 @@ object KotobaNative {
     const val COMMANDS = 1 shl 1
     const val FILLERS = 1 shl 2
     const val NEWLINES = 1 shl 3
+    const val FORMAT = 1 shl 4
     const val MODE_SHIFT = 8
 
     /** Returns a handle, or 0 on failure (see [lastError]). */
