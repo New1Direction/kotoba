@@ -39,6 +39,10 @@ class SetupActivity : Activity() {
     private lateinit var modelRow: TextView
     private lateinit var imeRow: TextView
     private lateinit var log: TextView
+    private lateinit var runCheck: Button
+    private lateinit var baseline: android.widget.CheckBox
+    private var checkToken: java.util.concurrent.atomic.AtomicBoolean? = null
+    private var lastReport = ""
     private lateinit var grant: Button
     private lateinit var enable: Button
     private lateinit var choose: Button
@@ -97,6 +101,8 @@ class SetupActivity : Activity() {
             isSaveEnabled = false
             importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_NO
         })
+        text("Output style", 20f, accent)
+        text("Tap the style on the keyboard to switch. Format applies your dictionary and commands. Original keeps the recognizer’s words, including commands. Polish offers changes for review and uses more memory.", 15f, muted)
         text("Voice commands", 20f, accent)
         text("Pause on each side of a command. Try “New bullet. Buy milk. New bullet. Call Sam.”", 15f, muted)
         text("Say “insert” followed by comma, period, question mark, exclamation mark, colon or semicolon. Say “scratch that” to take back the last sentence.", 15f, muted)
@@ -119,10 +125,11 @@ class SetupActivity : Activity() {
         }
         col.addView(group)
 
+        text("Polish options", 18f)
         col.addView(android.widget.CheckBox(this).apply {
             setText(R.string.grammar)
             setTextColor(Color.WHITE)
-            isChecked = Engine.polishEnabled(this@SetupActivity)
+            isChecked = Engine.grammarEnabled(this@SetupActivity)
             setOnCheckedChangeListener { _, on -> Engine.setPolishEnabled(this@SetupActivity, on) }
         })
 
@@ -134,6 +141,7 @@ class SetupActivity : Activity() {
                 setOnCheckedChangeListener { _, v -> set(v) }
             })
         toggle("Drop \"um\" and \"uh\"", Engine.fillersEnabled(this)) { Engine.setFillersEnabled(this, it) }
+        text("Format and Polish", 18f)
         toggle("Spoken commands, punctuation and lists",
             Engine.commandsEnabled(this)) { Engine.setCommandsEnabled(this, it) }
         toggle("No final period in search boxes and chat apps",
@@ -184,7 +192,18 @@ class SetupActivity : Activity() {
         text("Privacy", 20f, accent)
         text("No internet permission. Reviews are temporary. The dictionary stays in private app storage. To switch back, tap the keyboard icon beside the mic.", 15f, muted)
         button("Open Android keyboard settings") { startActivity(Intent(Settings.ACTION_INPUT_METHOD_SETTINGS)) }
-        log = text("", 13f, Color.parseColor("#9CA3AF"))
+        text("Tablet check", 20f, accent)
+        text("Plays two bundled English samples internally three times each, then silence. No mic or saved words. Leave this screen open for about a minute. Dictation pauses during the check.", 14f, muted)
+        baseline = android.widget.CheckBox(this).apply {
+            text = "Compare with beta 1 cleanup (loads grammar until the app exits)"
+            setTextColor(Color.WHITE)
+        }
+        col.addView(baseline)
+        runCheck = button("Run tablet check") {
+            if (checkToken == null) tabletCheck(baseline.isChecked)
+            else checkToken?.set(true)
+        }
+        log = text("", 14f, muted).apply { setTextIsSelectable(true) }
         setContentView(ScrollView(this).apply { addView(col) })
 
         if (BuildConfig.LOCAL_TOOLS && intent.getBooleanExtra("bench", false)) bench() else loadModel()
@@ -297,6 +316,69 @@ class SetupActivity : Activity() {
         }
     }
 
+    override fun onStop() {
+        checkToken?.set(true)
+        super.onStop()
+    }
+
+    private fun tabletCheck(legacy: Boolean) {
+        val token = java.util.concurrent.atomic.AtomicBoolean()
+        checkToken = token
+        runCheck.text = "Cancel check"
+        baseline.isEnabled = false
+        log.text = "Checking the speech engine…"
+        val app = applicationContext
+        Engine.run {
+            var report = "Select the streaming model and wait for it to load first."
+            var complete = false
+            try {
+                if (Engine.streaming && Engine.handle != 0L && !token.get()) {
+                    report = "Finish dictating and try again."
+                    if (Engine.utterances.reserve()) {
+                        try {
+                            val h = Engine.handle
+                            val saved = Engine.dictionaryText(app)
+                            val wasWarm = KotobaNative.polishReady(h)
+                            val result = try {
+                                check(KotobaNative.setDictionary(h, "") == 0)
+                                DeviceCheck.run(h, { name -> app.assets.open(name).use { it.readBytes() } },
+                                    legacy, pss = { android.os.Debug.getPss().toInt() }, cancelled = token::get
+                                ) { i, n ->
+                                    runOnUiThread { if (!token.get()) log.text = "Checking clip $i of $n…" }
+                                }
+                            } finally {
+                                check(KotobaNative.setDictionary(h, saved) >= 0)
+                            }
+                            val profile = if (legacy) "Beta 1 cleanup" else "Format"
+                            val bits = if (android.os.Process.is64Bit()) 64 else 32
+                            report = "$profile · ${BuildConfig.VERSION_NAME} · ${android.os.Build.MODEL}\n" +
+                                "Android ${android.os.Build.VERSION.RELEASE} · $bits-bit · ${Engine.loadedAccel} × ${Engine.loadedThreads}\n" +
+                                "Grammar ready at start · $wasWarm\n" + result.summary()
+                            complete = true
+                        } finally {
+                            Engine.utterances.release()
+                        }
+                    }
+                }
+            } catch (_: java.util.concurrent.CancellationException) {
+                token.set(true)
+            } catch (_: Exception) {
+                report = "Check failed. Retry speech setup and run the check again."
+            } finally {
+                val message = if (token.get()) "Check cancelled." else report
+                runOnUiThread {
+                    if (!isDestroyed) {
+                        log.text = listOf(message, lastReport).filter { it.isNotEmpty() }.joinToString("\n\n")
+                        if (complete && !token.get()) lastReport = message
+                        checkToken = null
+                        runCheck.text = "Run tablet check"
+                        baseline.isEnabled = true
+                    }
+                }
+            }
+        }
+    }
+
     // ---- on-device benchmark ------------------------------------------------
 
     private fun bench() {
@@ -333,7 +415,7 @@ class SetupActivity : Activity() {
                         line("Recognition failed on sample ${lat.size + 1}")
                         return@run
                     }
-                    val polished = if (r.text.isEmpty()) "" else KotobaNative.refine(h, r.text, "", flags)
+                    val polished = if (r.text.isEmpty()) "" else OutputMode.apply(h, r.text, "", flags)
                     if (KotobaNative.isError(polished)) {
                         line("Cleanup failed on sample ${lat.size + 1}")
                         return@run

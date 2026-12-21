@@ -31,16 +31,21 @@ android {
         applicationId = "com.kotoba.ime"
         minSdk = 29
         targetSdk = 34
-        versionCode = 2
+        versionCode = 3
         versionName = "0.2.0"
-        ndk { abiFilters += targetAbis }
+
         resValue("string", "app_name", "Kotoba")
         resValue("string", "ime_name", "Kotoba voice")
         buildConfigField("boolean", "LOCAL_TOOLS", "false")
     }
 
     buildTypes {
+        debug {
+            applicationIdSuffix = ".smoke"
+            ndk { abiFilters += if (System.getenv("KOTOBA_EMULATOR") == "1") listOf("x86_64") else targetAbis }
+        }
         release {
+            ndk { abiFilters += targetAbis }
             isMinifyEnabled = false
             // A production release is unsigned until signed by the owner.
         }
@@ -52,7 +57,7 @@ android {
         create("beta") {
             initWith(getByName("release"))
             applicationIdSuffix = ".beta"
-            versionNameSuffix = "-beta1"
+            versionNameSuffix = "-beta2"
             resValue("string", "app_name", "Kotoba Beta")
             resValue("string", "ime_name", "Kotoba Beta voice")
             signingConfig = signingConfigs.getByName("debug")
@@ -60,6 +65,7 @@ android {
     }
 
     sourceSets["main"].assets.srcDir(genAssets)
+    sourceSets["main"].assets.srcDir(rootProject.file("../kotoba-core/tests/fixtures"))
 
     packaging {
         // extract .so files to nativeLibraryDir so ORT_DYLIB_PATH can point at

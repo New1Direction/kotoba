@@ -7,6 +7,7 @@
     <LinearLayout android:id="@+id/options" android:layout_width="match_parent"
         android:layout_height="wrap_content" android:orientation="horizontal">
         <Button android:id="@+id/gesture" style="@style/BarButton" android:text="@string/hold" />
+        <Button android:id="@+id/output_mode" style="@style/BarButton" />
         <Button android:id="@+id/review" style="@style/BarButton" android:text="@string/review_off" />
         <Button android:id="@+id/settings" style="@style/BarButton" android:text="@string/settings" />
     </LinearLayout>

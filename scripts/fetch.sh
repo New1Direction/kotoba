@@ -50,7 +50,7 @@ get https://repo1.maven.org/maven2/com/microsoft/onnxruntime/onnxruntime-android
 scripts/verify-assets.sh
 IFS=, read -ra abis <<< "$ABI"
 for abi in "${abis[@]}"; do
-  case "$abi" in arm64-v8a|armeabi-v7a) ;; *) echo "Unsupported ABI $abi" >&2; exit 1 ;; esac
+  case "$abi" in arm64-v8a|armeabi-v7a|x86_64) ;; *) echo "Unsupported ABI $abi" >&2; exit 1 ;; esac
   mkdir -p "android/app/src/main/jniLibs/$abi"
   unzip -o -j -q "$AAR" "jni/$abi/libonnxruntime.so" -d "android/app/src/main/jniLibs/$abi/"
 done

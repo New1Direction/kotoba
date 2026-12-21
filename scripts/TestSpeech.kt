@@ -1,8 +1,6 @@
 package com.kotoba.ime
 
 import java.io.File
-import java.nio.ByteBuffer
-import java.nio.ByteOrder
 
 /** Exercise the Android Kotlin/JNI bridge with a real model on the host JVM. */
 fun main() {
@@ -13,16 +11,14 @@ fun main() {
     try {
         check(KotobaNative.isStreaming(h))
         KotobaNative.polishPrepare(h)
-        val bytes = File("kotoba-core/tests/fixtures/fox.wav").readBytes()
-        val b = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN)
-        // The checked-in WAV fixture is 16-bit mono PCM at 16 kHz.
-        check(b.getInt(24) == 16000 && b.getShort(22).toInt() == 1 && b.getShort(34).toInt() == 16)
-        var pos = 12
-        while (b.getInt(pos) != 0x61746164) {
-            val size = b.getInt(pos + 4)
-            pos += 8 + size + (size and 1)
+        fun asset(name: String) = File("kotoba-core/tests/fixtures/$name").readBytes()
+        val pcm = DeviceCheck.pcm(asset("fox.wav"))
+        for (legacy in listOf(false, true)) {
+            val check = DeviceCheck.run(h, ::asset, legacy, rounds = 1, paced = false)
+            println("Host functional replay (unpaced), legacy=$legacy: " + check.summary())
+            check(!check.falseSpeech && check.words == 18 && check.partials > 0)
+            if (!legacy) check(check.worsened == 0)
         }
-        val pcm = FloatArray(b.getInt(pos + 4) / 2) { b.getShort(pos + 8 + it * 2) / 32768f }
         check(!KotobaNative.isError(KotobaNative.streamBegin(h)))
         var partials = 0
         for (i in pcm.indices step 1600) {

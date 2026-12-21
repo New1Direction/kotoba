@@ -4,9 +4,12 @@ package com.kotoba.ime
 fun main() {
     val gate = DictationGate()
     check(gate.begin() == null)
+    check(!gate.reserve())
     gate.setModel(8, true)
+    check(gate.reserve() && !gate.reserve() && gate.begin() == null)
+    gate.release()
     val a = checkNotNull(gate.begin())
-    check(gate.accepts(a) && a.streaming)
+    check(!gate.reserve() && gate.accepts(a) && a.streaming)
     val b = checkNotNull(gate.begin())
     check(!gate.accepts(a) && gate.accepts(b))
     gate.end(a) // stale native cleanup after the new capture started

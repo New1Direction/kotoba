@@ -10,6 +10,7 @@ internal class DictationGate {
     class Session(val handle: Long, val streaming: Boolean)
     private var handle = 0L
     private var streaming = false
+    private var reserved = false
     private var active: Session? = null
 
     @Synchronized fun setModel(address: Long, incremental: Boolean) {
@@ -19,9 +20,18 @@ internal class DictationGate {
     }
 
     @Synchronized fun begin(): Session? {
-        if (handle == 0L) return null
+        if (reserved || handle == 0L) return null
         return Session(handle, streaming).also { active = it }
     }
+
+    // Only the Engine worker can reserve or release an idle model for replay.
+    @Synchronized fun reserve(): Boolean {
+        if (reserved || active != null || handle == 0L) return false
+        reserved = true
+        return true
+    }
+
+    @Synchronized fun release() { reserved = false }
 
     @Synchronized fun accepts(session: Session) = active === session
 

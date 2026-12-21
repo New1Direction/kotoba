@@ -166,7 +166,7 @@ internal class Dictation(
         val tp = SystemClock.elapsedRealtime()
         // fillers, dictionary, spoken commands, Harper, field mode; raw text if it fails
         val polished = if (text.isNotEmpty()) {
-            KotobaNative.refine(handle, text, before, refineFlags).let { if (KotobaNative.isError(it)) text else it }
+            OutputMode.apply(handle, text, before, refineFlags).let { if (KotobaNative.isError(it)) text else it }
         } else text
         val polishMs = SystemClock.elapsedRealtime() - tp
         val latency = SystemClock.elapsedRealtime() - releasedAt

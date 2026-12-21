@@ -2,7 +2,7 @@ name: ci
 
 on:
   push:
-    branches: [main]
+    branches: [main, codex/kotoba-android-beta]
   pull_request:
 
 permissions:
@@ -32,7 +32,7 @@ jobs:
             dict:: refine:: polish:: jni_api:: text_pass
 
   kotlin:
-    # Host checks only (no Android SDK): utterance ownership and field modes.
+    # Kotlin behavior, Android resource checks and lint.
     runs-on: ubuntu-latest
     env:
       KOTLIN_VERSION: "2.0.21"
@@ -53,3 +53,38 @@ jobs:
       - name: Compile Android keyboard and check resources
         working-directory: android
         run: ./gradlew --no-daemon :app:compileBetaKotlin :app:lintBeta
+
+  android-replay:
+    # Emulator results test app behavior only. Timing on x86 is not an ARM benchmark.
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - name: Prepare Android 10 emulator and native build
+        run: |
+          sudo setfacl -m u:"$(whoami)":rw /dev/kvm
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "ndk;26.3.11579264" "platforms;android-34" "build-tools;34.0.0"
+          rustup target add x86_64-linux-android
+          cargo install cargo-ndk --version 4.1.2 --locked
+      - name: Build the debug-only replay APK
+        run: |
+          export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/26.3.11579264"
+          ABI=x86_64 scripts/fetch.sh
+          cargo ndk -t x86_64 -P 29 -o android/app/src/main/jniLibs build --release --locked -p kotoba-core
+          cd android
+          KOTOBA_EMULATOR=1 ./gradlew --no-daemon :app:assembleDebug
+      - name: Verify offline speech in a 2 GiB Android 10 emulator
+        uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2.38.0
+        with:
+          api-level: 29
+          arch: x86_64
+          target: default
+          ram-size: 2048M
+          cores: 4
+          script: scripts/smoke-android.sh

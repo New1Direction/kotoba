@@ -83,6 +83,16 @@ class KotobaIME : InputMethodService() {
             Engine.setTap(this, !tap)
             idle()
         }
+        panel.findViewById<View>(R.id.output_mode).setOnClickListener {
+            val mode = Engine.outputMode(this).next()
+            Engine.setOutputMode(this, mode)
+            idle()
+            message(when (mode) {
+                OutputMode.FORMAT -> "Dictionary, commands and field formatting"
+                OutputMode.ORIGINAL -> "Original words · No commands or edits"
+                OutputMode.POLISH -> "Review any changes before inserting"
+            })
+        }
         panel.findViewById<View>(R.id.review).setOnClickListener {
             Engine.setReview(this, !review)
             idle()
@@ -227,7 +237,8 @@ class KotobaIME : InputMethodService() {
         val before = context(connection)
         // Replacing a selection with composing text would lose it on cancel.
         val selection = connection.getSelectedText(0)?.toString().orEmpty()
-        val shouldReview = review || selection.isNotEmpty()
+        val mode = Engine.outputMode(this)
+        val localPreview = review || selection.isNotEmpty() || mode == OutputMode.POLISH
         val dbg = (if (BuildConfig.LOCAL_TOOLS) getExternalFilesDir(null) else null)?.takeIf { java.io.File(it, "debug").exists() }
             ?.let { java.io.File(it, "last.wav") }
         debugRecording = dbg != null
@@ -244,7 +255,7 @@ class KotobaIME : InputMethodService() {
             onLimit = { if (accepts()) stopTalking() },
             onPartial = { p ->
                 if (recording && accepts()) {
-                    if (shouldReview) {
+                    if (localPreview) {
                         transcript.text = p
                         panel.findViewById<ScrollView>(R.id.preview).fullScroll(View.FOCUS_DOWN)
                     } else {
@@ -259,7 +270,7 @@ class KotobaIME : InputMethodService() {
                     composing = null
                     discard()
                     idle()
-                    if (shouldReview && result.raw.isNotEmpty()) {
+                    if (result.raw.isNotEmpty() && mode.needsReview(review, selection.isNotEmpty(), result)) {
                         pending = Pending(connection, result, before, selection)
                         displayReview()
                     } else {
@@ -283,7 +294,7 @@ class KotobaIME : InputMethodService() {
         show(R.id.options, false)
         show(R.id.undo, false)
         show(R.id.cancel, true)
-        show(R.id.preview, shouldReview)
+        show(R.id.preview, localPreview)
         deadline = SystemClock.elapsedRealtime() + limit * 1000L
         tick.run()
         d.start()
@@ -368,7 +379,12 @@ class KotobaIME : InputMethodService() {
         show(R.id.preview, false)
         show(R.id.actions, false)
         show(R.id.cancel, false)
-        panel.findViewById<Button>(R.id.gesture).text = if (tap) "Tap mode" else "Hold mode"
+        panel.findViewById<Button>(R.id.output_mode).apply {
+            val mode = Engine.outputMode(this@KotobaIME)
+            text = mode.label
+            contentDescription = "Output style, ${mode.label}. Switch to ${mode.next().label}"
+        }
+        panel.findViewById<Button>(R.id.gesture).text = if (tap) "Tap" else "Hold"
         panel.findViewById<Button>(R.id.review).apply {
             text = if (review) "Review on" else "Review off"
             setTextColor(if (review) Color.parseColor("#FBBF24") else Color.WHITE)

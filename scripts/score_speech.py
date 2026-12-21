@@ -29,7 +29,7 @@ def errors(reference, hypothesis):
     return row[-1]
 
 
-def sample(root, count):
+def sample(root, count, offset=0):
     refs = {}
     for file in root.rglob("*.trans.txt"):
         for line in file.read_text().splitlines():
@@ -37,10 +37,10 @@ def sample(root, count):
             if key in refs:
                 raise ValueError(f"Duplicate clip {key}")
             refs[key] = (file.with_name(key + ".flac"), words(label))
-    if not 0 < count <= len(refs):
-        raise ValueError(f"Requested {count} clips, found {len(refs)}")
+    if offset < 0 or not 0 < count <= len(refs) - offset:
+        raise ValueError(f"Requested {count} clips from offset {offset}, found {len(refs)}")
     keys = sorted(refs, key=lambda k: hashlib.sha256(k.encode()).digest())
-    return [refs[k] for k in keys[:count]]
+    return [refs[k] for k in keys[offset:offset + count]]
 
 
 def bind(lib):
@@ -64,7 +64,7 @@ def bind(lib):
 
 
 def score(args):
-    clips = sample(args.directory, args.count)
+    clips = sample(args.directory, args.count, args.offset)
     lib = c.CDLL(str(args.library.resolve()))
     bind(lib)
 
@@ -92,8 +92,14 @@ def score(args):
             if time.monotonic() - start > 45:
                 raise RuntimeError("Harper setup timed out")
             time.sleep(0.05)
-        total = raw_errors = final_errors = undos = samples = 0
-        for path, reference in clips:
+        # Identical decoder output for every text pass. No influence from
+        # resampling, CPU contention or scheduling between alternatives.
+        profiles = {"commands": 0x1A, "fillers": 0x04, "grammar": 0x01,
+                    "commands_fillers": 0x1E, "beta1": 0x1F}
+        results = {p: dict(errors=0, improved=0, worsened=0, undos=0, changed_words=0)
+                   for p in profiles}
+        total = raw_errors = samples = 0
+        for index, (path, reference) in enumerate(clips, 1):
             pcm = subprocess.check_output(["ffmpeg", "-nostdin", "-v", "error", "-i", str(path),
                                            "-ac", "1", "-ar", "16000", "-f", "f32le", "-"])
             samples += len(pcm) // 4
@@ -106,24 +112,37 @@ def score(args):
                 if partial.value:
                     lib.kotoba_string_free(partial)
             raw = take(checked(lib.kotoba_stream_end, handle, session))
-            undo = c.c_bool()
-            final = take(checked(lib.kotoba_refine, handle, raw.encode(), b"", 0x1F, c.byref(undo)))
-            undos += undo.value
             total += len(reference)
-            raw_errors += errors(reference, words(raw))
-            final_errors += errors(reference, words(final))
+            original = words(raw)
+            baseline = errors(reference, original)
+            raw_errors += baseline
+            for profile, flags in profiles.items():
+                undo = c.c_bool()
+                final = take(checked(lib.kotoba_refine, handle, raw.encode(), b"", flags, c.byref(undo)))
+                measured = words(final)
+                n = errors(reference, measured)
+                record = results[profile]
+                record["errors"] += n
+                record["improved"] += int(n < baseline)
+                record["worsened"] += int(n > baseline)
+                record["changed_words"] += int(measured != original)
+                record["undos"] += int(undo.value)
+            if index % 10 == 0:
+                print(f"{args.directory.name} {index}/{len(clips)}", file=sys.stderr, flush=True)
     finally:
         lib.kotoba_free(handle)
-    return dict(split=args.directory.name, clips=len(clips), seconds=samples / 16000,
+    for record in results.values():
+        record["wer"] = record["errors"] / total
+    return dict(split=args.directory.name, clips=len(clips), offset=args.offset, seconds=samples / 16000,
                 speakers=len({p.stem.split("-")[0] for p, _ in clips}), reference_words=total,
-                raw_errors=raw_errors, final_errors=final_errors, undo_requests=undos,
-                raw_wer=raw_errors / total, final_wer=final_errors / total)
+                raw_errors=raw_errors, raw_wer=raw_errors / total, profiles=results)
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("directory", type=Path)
     parser.add_argument("--count", type=int, default=100)
+    parser.add_argument("--offset", type=int, default=0, help="Skip this many deterministic clip IDs")
     suffix = "dylib" if sys.platform == "darwin" else "so"
     parser.add_argument("--library", type=Path, default=Path("target/release/libkotoba_core." + suffix))
     args = parser.parse_args()

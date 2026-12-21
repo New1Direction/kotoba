@@ -48,12 +48,18 @@ object Engine {
     fun accel(ctx: Context): String =
         ctx.getSharedPreferences("kotoba", Context.MODE_PRIVATE).getString("accel", DEFAULT_ACCEL) ?: DEFAULT_ACCEL
 
-    fun polishEnabled(ctx: Context): Boolean =
-        ctx.getSharedPreferences("kotoba", Context.MODE_PRIVATE).getBoolean("polish", true)
+    fun grammarEnabled(ctx: Context) = prefs(ctx).getBoolean("polish", true)
+    fun polishEnabled(ctx: Context) = outputMode(ctx) == OutputMode.POLISH && grammarEnabled(ctx)
+
+    internal fun outputMode(ctx: Context) = OutputMode.fromName(prefs(ctx).getString("output_mode", null))
+    internal fun setOutputMode(ctx: Context, mode: OutputMode) {
+        prefs(ctx).edit().putString("output_mode", mode.name).apply()
+        if (polishEnabled(ctx)) run { if (handle != 0L) KotobaNative.polishPrepare(handle) }
+    }
 
     fun setPolishEnabled(ctx: Context, on: Boolean) {
         ctx.getSharedPreferences("kotoba", Context.MODE_PRIVATE).edit().putBoolean("polish", on).apply()
-        if (on) run { if (handle != 0L) KotobaNative.polishPrepare(handle) }
+        if (on && polishEnabled(ctx)) run { if (handle != 0L) KotobaNative.polishPrepare(handle) }
     }
 
     private fun prefs(ctx: Context) = ctx.getSharedPreferences("kotoba", Context.MODE_PRIVATE)
@@ -67,11 +73,9 @@ object Engine {
     fun refineFlags(ctx: Context, type: Int, ime: Int, pkg: String?): Int {
         val commands = commandsEnabled(ctx)
         val mode = if (fieldAware(ctx)) WritingMode.pick(type, ime, pkg) else WritingMode.MINIMAL
-        return (if (polishEnabled(ctx)) KotobaNative.POLISH else 0) or
-            (if (fillersEnabled(ctx)) KotobaNative.FILLERS else 0) or
-            (if (commands) KotobaNative.COMMANDS or KotobaNative.FORMAT else 0) or
-            (if (commands && WritingMode.multiLine(type)) KotobaNative.NEWLINES else 0) or
-            (mode shl KotobaNative.MODE_SHIFT)
+        return outputMode(ctx).flags(
+            WritingMode.multiLine(type), mode, commands, grammarEnabled(ctx), fillersEnabled(ctx)
+        )
     }
 
     /** Drop "um" / "uh". */
