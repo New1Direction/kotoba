@@ -27,7 +27,9 @@ jobs:
             target
           key: cargo-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
       - name: Text pass and FFI tests
-        run: cargo test --locked --release -p kotoba-core --lib -- dict:: refine:: polish:: jni_api:: text_pass
+        run: |
+          cargo test --locked --release -p kotoba-core --lib -- \
+            dict:: refine:: polish:: jni_api:: text_pass
 
   kotlin:
     # Host checks only (no Android SDK): utterance ownership and field modes.
